@@ -14,7 +14,8 @@
 从 Community 仓库根目录运行 PowerShell 命令。开发环境使用 Python 3.14、Node.js 26、PostgreSQL 18 和本机 Chrome。若 Python 或 PostgreSQL 安装路径不同，使用对应的可执行文件。已启动的实例可直接访问，无需重复初始化。
 
 ```powershell
-python -m venv .venv
+$python = 'C:\Users\jiant\AppData\Local\Python\pythoncore-3.14-64\python.exe'
+& $python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 Push-Location web
 npm.cmd ci --no-audit --no-fund
