@@ -1,0 +1,17 @@
+html { color-scheme: light dark; background: light-dark(#eeedf5, #151423); }
+body { margin: 0; }
+#rs-activity-concept { max-width: 1152px; margin: 20px auto; width: calc(100% - 32px); }
+#rs-activity-concept .rs-shell { min-height: min(640px, calc(100vh - 40px)); grid-template-rows: auto 1fr; }
+#rs-activity-concept .rs-main:focus { outline: none; }
+#rs-activity-concept :focus-visible { outline: 2px solid var(--rs-accent); outline-offset: 2px; }
+#rs-activity-concept .rs-join :focus-visible { outline-offset: 1px; }
+#rs-activity-concept .rs-feedback { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 10px; }
+#rs-activity-concept .rs-top .rs-demo-role .rs-button { min-height: 34px; padding-block: 4px; }
+#rs-activity-concept .rs-login { max-width: 450px; margin: 10vh auto 0; }
+#rs-activity-concept .rs-login-brand { display: flex; align-items: center; gap: 10px; margin-bottom: 19px; font-weight: 750; }
+#rs-activity-concept .rs-nav button:disabled { opacity: .75; }
+@media (max-width: 610px) {
+  #rs-activity-concept { width: calc(100% - 16px); margin: 8px auto; }
+  #rs-activity-concept .rs-shell { min-height: calc(100vh - 16px); }
+  #rs-activity-concept .rs-nav button svg { flex: 0 0 14px; }
+}
