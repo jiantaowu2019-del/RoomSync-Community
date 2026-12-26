@@ -10,8 +10,29 @@ body { margin: 0; }
 #rs-activity-concept .rs-login { max-width: 450px; margin: 10vh auto 0; }
 #rs-activity-concept .rs-login-brand { display: flex; align-items: center; gap: 10px; margin-bottom: 19px; font-weight: 750; }
 #rs-activity-concept .rs-nav button:disabled { opacity: .75; }
+#rs-activity-concept .rs-nav button { min-width: 0; white-space: normal; line-height: 1.2; text-align: start; }
+#rs-activity-concept .rs-nav button svg { flex: 0 0 15px; }
+#rs-activity-concept .rs-info > div { grid-template-columns: 67px minmax(0, 1fr); }
+#rs-activity-concept .rs-coordination, #rs-activity-concept .rs-pinned-note,
+#rs-activity-concept .rs-discussion, #rs-activity-concept .rs-content-editor { display: grid; gap: 10px; }
+#rs-activity-concept .rs-coordination { margin-top: 10px; }
+#rs-activity-concept .rs-coordination-header { display: flex; gap: 8px; justify-content: space-between; align-items: center; flex-wrap: wrap; }
+#rs-activity-concept .rs-pinned-note { border-color: var(--rs-accent); }
+#rs-activity-concept .rs-pinned-note h2 { display: flex; align-items: center; gap: 6px; }
+#rs-activity-concept .rs-pinned-note > .rs-button { justify-self: start; }
+#rs-activity-concept .rs-discussion > .rs-content-editor { padding-top: 10px; border-top: 1px solid var(--rs-line); }
+#rs-activity-concept .rs-question { display: grid; gap: 8px; padding: 10px; border: 1px solid var(--rs-line); border-radius: 9px; scroll-margin-top: 12px; }
+#rs-activity-concept .rs-question[data-target] { border-color: var(--rs-accent); background: var(--rs-soft); }
+#rs-activity-concept .rs-question > .rs-button { justify-self: start; }
+#rs-activity-concept .rs-member-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+#rs-activity-concept .rs-replies { list-style: none; margin: 0; padding-inline-start: 12px; border-inline-start: 2px solid var(--rs-line); }
+#rs-activity-concept .rs-replies li { padding-block: 5px; }
+#rs-activity-concept .rs-replies li + li { border-top: 1px solid var(--rs-line); }
+#rs-activity-concept .rs-post-meta { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px; font-size: 12px; overflow-wrap: anywhere; }
+#rs-activity-concept .rs-update > span:first-child { min-width: 0; overflow-wrap: anywhere; }
 @media (max-width: 610px) {
   #rs-activity-concept { width: calc(100% - 16px); margin: 8px auto; }
   #rs-activity-concept .rs-shell { min-height: calc(100vh - 16px); }
+  #rs-activity-concept .rs-nav button { text-align: center; }
   #rs-activity-concept .rs-nav button svg { flex: 0 0 14px; }
 }

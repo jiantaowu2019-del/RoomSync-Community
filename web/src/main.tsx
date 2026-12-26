@@ -1,30 +1,33 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Bell, CalendarDays, Compass } from 'lucide-react'
-import { ApiError, kinds, request, type Activity, type Draft, type EditResult, type Member, type Review, type Update } from './api'
+import { ApiError, kindLabels, kinds, message, request, type Activity, type Draft, type EditResult,
+  type Member, type Review, type Update } from './api'
+import { CoordinationPanels } from './coordination'
 import { ActivityForm, ActivityHeader, blankDraft, Button, Cards, Changes, Chip, Description, Facts, Filter,
   Heading, Hero, isClosed, labels, spots, time, toLocalInput, type FormDraft } from './views'
 import './prototype.css'
 import './site.css'
 
 const nav = [
-  { key: 'discover', label: '发现活动', Icon: Compass },
-  { key: 'mine', label: '我的活动', Icon: CalendarDays },
-  { key: 'updates', label: '活动通知', Icon: Bell },
+  { key: 'discover', label: 'Discover', Icon: Compass },
+  { key: 'mine', label: 'My Activities', Icon: CalendarDays },
+  { key: 'updates', label: 'Activity Updates', Icon: Bell },
 ] as const
 type Section = typeof nav[number]['key']
-const tabs = ['我参加的', '我发起的'] as const
-const categories = ['全部', ...kinds] as const
-const message = (error: unknown) => error instanceof ApiError ? error.message : '无法连接本地服务，请重试。'
+const tabs = ['Joined', 'Organized'] as const
+const categories = ['All', ...kinds] as const
 const readRoute = () => {
-  const [section, id] = window.location.hash.replace(/^#\/?/, '').split('/')
+  const [section, id, target] = window.location.hash.replace(/^#\/?/, '').split('/')
   const page: Section = section === 'mine' || section === 'updates' ? section : 'discover'
-  return { page, id: /^[a-z0-9]+$/.test(id ?? '') ? id : '' }
+  const question = Number(/^question-([1-9]\d*)$/.exec(target ?? '')?.[1])
+  return { page, id: /^[a-z0-9]+$/.test(id ?? '') ? id : '',
+    question: Number.isSafeInteger(question) ? question : undefined }
 }
 
 function Brand({ mobile = false }: { mobile?: boolean }) {
   return <div className={mobile ? 'rs-mobile-brand' : 'rs-brand'}>
-    <span className="rs-mark" aria-hidden="true">R</span><span>RoomSync<small>活动社区</small></span>
+    <span className="rs-mark" aria-hidden="true">R</span><span>RoomSync<small>Community</small></span>
   </div>
 }
 
@@ -42,17 +45,17 @@ function Login({ onLogin }: { onLogin: (member: Member) => void }) {
     finally { setBusy(false) }
   }
   return <main className="rs-main rs-login">
-    <div className="rs-login-brand"><span className="rs-mark" aria-hidden="true">R</span>RoomSync 活动社区</div>
-    <Heading title="登录体验账号" />
+    <div className="rs-login-brand"><span className="rs-mark" aria-hidden="true">R</span>RoomSync Community</div>
+    <Heading title="Sign in to a demo account" />
     <form className="rs-panel rs-form" onSubmit={submit}>
-      <label className="rs-field rs-wide">体验账号
+      <label className="rs-field rs-wide">Demo account
         <select name="account" defaultValue="casey">
-          <option value="casey">Casey</option><option value="zhou">小周</option>
+          <option value="casey">Casey</option><option value="zhou">Zhou</option>
         </select>
       </label>
-      <label className="rs-field rs-wide">体验密码<input name="password" type="password" autoComplete="current-password" required /></label>
+      <label className="rs-field rs-wide">Password<input name="password" type="password" autoComplete="current-password" required /></label>
       {error && <p className="rs-error rs-wide" role="alert">{error}</p>}
-      <div className="rs-wide"><Button type="submit" style="rs-primary" disabled={busy}>登录</Button></div>
+      <div className="rs-wide"><Button type="submit" style="rs-primary" disabled={busy}>Sign in</Button></div>
     </form>
   </main>
 }
@@ -69,19 +72,20 @@ function App() {
   }
   useEffect(load, [])
   if (member === undefined) return <main className="rs-main">
-    {error ? <><p role="alert">{error}</p><Button onClick={load}>重试</Button></> : <p role="status">正在连接本地社区…</p>}
+    {error ? <><p role="alert">{error}</p><Button onClick={load}>Try again</Button></> : <p role="status">Connecting to the local community…</p>}
   </main>
   return member ? <Community member={member} onLogout={() => setMember(null)} /> : <Login onLogin={setMember} />
 }
 
 function Community({ member, onLogout }: { member: Member; onLogout: () => void }) {
   const [route, setRoute] = useState(readRoute)
-  const [category, setCategory] = useState<typeof categories[number]>('全部')
-  const [tab, setTab] = useState<typeof tabs[number]>('我参加的')
+  const [category, setCategory] = useState<typeof categories[number]>('All')
+  const [tab, setTab] = useState<typeof tabs[number]>('Joined')
   const [mode, setMode] = useState<'browse' | 'form' | 'preview' | 'review'>('browse')
   const [activity, setActivity] = useState<Activity | null>(null)
   const [list, setList] = useState<{ key: string; items: Activity[] }>()
   const [updates, setUpdates] = useState<Update[]>([])
+  const [updatesReady, setUpdatesReady] = useState(false)
   const [openUpdate, setOpenUpdate] = useState<number>()
   const [form, setForm] = useState<FormDraft>(blankDraft)
   const [editTarget, setEditTarget] = useState<Activity | null>(null)
@@ -97,16 +101,16 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
   const pollingVersion = useRef(0)
   const pendingAction = useRef(false)
 
-  function move(page: Section, id = '') {
-    setRoute({ page, id })
-    const hash = '#/' + page + (id ? '/' + id : '')
+  function move(page: Section, id = '', question?: number) {
+    setRoute({ page, id, question })
+    const hash = '#/' + page + (id ? '/' + id : '') + (question ? '/question-' + question : '')
     if (location.hash !== hash) history.pushState(null, '', hash)
     setMode('browse')
     setConfirmation(undefined)
     setNotice('')
     setError('')
     setRefresh(value => value + 1)
-    focusPage()
+    if (!question) focusPage()
   }
 
   function focusPage() {
@@ -118,20 +122,21 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
 
   useEffect(() => {
     const back = () => {
-      setRoute(readRoute())
+      const location = readRoute()
+      setRoute(location)
       setMode('browse')
       setError('')
       setNotice('')
       setConfirmation(undefined)
-      focusPage()
+      if (!location.question) focusPage()
     }
     window.addEventListener('hashchange', back)
     return () => window.removeEventListener('hashchange', back)
   }, [])
 
   const listKey = route.page === 'mine'
-    ? 'activities?view=' + (tab === '我发起的' ? 'hosted' : 'joined')
-    : 'activities?view=discover' + (category === '全部' ? '' : '&kind=' + encodeURIComponent(category))
+    ? 'activities?view=' + (tab === 'Organized' ? 'hosted' : 'joined')
+    : 'activities?view=discover' + (category === 'All' ? '' : '&kind=' + encodeURIComponent(category))
   useEffect(() => {
     if (mode !== 'browse' || (!route.id && route.page === 'updates')) return
     let live = true
@@ -150,7 +155,10 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
       const version = ++pollingVersion.current
       try {
         const next = await request<Update[]>('updates')
-        if (live && version === pollingVersion.current) setUpdates(next)
+        if (live && version === pollingVersion.current) {
+          setUpdates(next)
+          setUpdatesReady(true)
+        }
       } catch (err) {
         if (live && version === pollingVersion.current && route.page === 'updates') setError(message(err))
       }
@@ -211,7 +219,7 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
       } else {
         setActivity(result.activity)
         setMode('browse')
-        setNotice(result.notified ? `活动已更新，已通知 ${result.notified} 位报名成员。` : '活动已更新。')
+        setNotice(result.notified ? `Activity updated. Notified ${result.notified} registered members.` : 'Activity updated.')
       }
       focusPage()
     })
@@ -221,9 +229,9 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
     return action(async () => {
       const result = await request<Activity>('activities', 'POST', { ...data, key })
       setActivity(result)
-      setTab('我发起的')
+      setTab('Organized')
       move('mine', result.id)
-      setNotice('活动已发布。')
+      setNotice('Activity published.')
     })
   }
 
@@ -231,7 +239,7 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
     return action(async () => {
       try {
         setActivity(await request<Activity>('activities/' + item.id + '/registration', method))
-        setNotice(method === 'PUT' ? '报名成功。' : '已取消报名，名额已释放。')
+        setNotice(method === 'PUT' ? 'Registration confirmed.' : 'Registration cancelled. Your spot is available again.')
         setConfirmation(undefined)
         focusPage()
       } catch (err) {
@@ -248,38 +256,42 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
     return action(async () => {
       setActivity(await request<Activity>('activities/' + item.id + '/cancel', 'POST'))
       setConfirmation(undefined)
-      setNotice('活动已取消。')
+      setNotice('Activity cancelled.')
       focusPage()
     })
   }
 
-  async function showUpdate(update: Update, navigate: boolean) {
-    if (navigate) move('updates')
-    if (openUpdate === update.id && !navigate) {
+  function showUpdate(update: Update, fromDetail = false) {
+    if (update.kind === 'schedule' && openUpdate === update.id && !fromDetail) {
       setOpenUpdate(undefined)
       return
     }
-    setOpenUpdate(update.id)
-    if (update.read_at) return
-    await action(async () => {
-      const { read_at } = await request<{ read_at: string }>('updates/' + update.id + '/read', 'PUT')
-      ++pollingVersion.current
-      setUpdates(items => items.map(item => item.id === update.id ? { ...item, read_at } : item))
+    return action(async () => {
+      if (!update.read_at) {
+        const { read_at } = await request<{ read_at: string }>('updates/' + update.id + '/read', 'PUT')
+        ++pollingVersion.current
+        setUpdates(items => items.map(item => item.id === update.id ? { ...item, read_at } : item))
+      }
+      if (update.kind === 'reply') move('updates', update.activity_id, update.question_id)
+      else {
+        if (fromDetail) move('updates')
+        setOpenUpdate(update.id)
+      }
     })
   }
 
   const active = activity?.id === route.id ? activity : null
-  const changed = new Set(updates.filter(item => !item.read_at).map(item => item.activity_id))
+  const changed = new Set(updates.filter(item => item.kind === 'schedule' && !item.read_at).map(item => item.activity_id))
   const unreadCount = updates.filter(item => !item.read_at).length
   const items = list?.key === listKey ? list.items : undefined
-  const spotlight = route.page === 'discover' && category === '全部' && items?.[0]?.id === 'badminton' ? items[0] : undefined
-  const backLabel = nav.find(entry => entry.key === route.page)?.label ?? '发现活动'
-  const latest = active && updates.find(update => update.activity_id === active.id)
+  const spotlight = route.page === 'discover' && category === 'All' && items?.[0]?.id === 'badminton' ? items[0] : undefined
+  const backLabel = nav.find(entry => entry.key === route.page)?.label ?? 'Discover'
+  const latest = active && updates.find(update => update.kind === 'schedule' && update.activity_id === active.id)
   const host = active?.organizer_id === member.id
   const joined = active?.registration === 'joined'
 
   function showMine() {
-    setTab('我参加的')
+    setTab('Joined')
     move('mine')
   }
 
@@ -291,128 +303,132 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
 
   return <div className="rs-shell">
     <header className="rs-top">
-      <Brand mobile /><span className="rs-environment">本地体验</span>
+      <Brand mobile /><span className="rs-environment">Local demo</span>
       <div className="rs-demo-role"><span>{member.name}</span><Button disabled={busy} onClick={() =>
-        void action(async () => { await request('session', 'DELETE'); onLogout() })}>退出</Button></div>
-      <Button style="rs-primary" disabled={busy} onClick={() => startForm(null)}>＋ 发布活动</Button>
+        void action(async () => { await request('session', 'DELETE'); onLogout() })}>Sign out</Button></div>
+      <Button style="rs-primary" disabled={busy} onClick={() => startForm(null)}>＋ Publish activity</Button>
     </header>
     <aside className="rs-sidebar">
       <Brand />
-      <nav className="rs-nav" aria-label="活动导航">
+      <nav className="rs-nav" aria-label="Activity navigation">
         {nav.map(({ key, label, Icon }) => <button type="button" key={key} disabled={busy}
           aria-current={route.page === key && mode === 'browse' ? 'page' : undefined}
           onClick={() => move(key)}><Icon aria-hidden="true" />{label}
-          {key === 'updates' && unreadCount > 0 && <span className="rs-count" aria-label={`${unreadCount} 条未读`}>{unreadCount}</span>}
+          {key === 'updates' && unreadCount > 0 && <span className="rs-count" aria-label={`${unreadCount} unread`}>{unreadCount}</span>}
         </button>)}
       </nav>
       <div className="rs-identity"><span className="rs-avatar" aria-hidden="true">{member.name[0]}</span>
-        <span><strong>{member.name}</strong><small>当前体验账号</small></span>
+        <span><strong>{member.name}</strong><small>Signed in</small></span>
       </div>
     </aside>
     <div className="rs-workspace">
       <main className="rs-main" tabIndex={-1} ref={main}>
         {notice && <p className="rs-notice" role="status">{notice}</p>}
         {error && <div className="rs-error rs-feedback" role="alert">{error}
-          {route.id && <Button disabled={busy} onClick={() => move(route.page, route.id)}>重新载入活动</Button>}
-          {!route.id && mode === 'browse' && <Button disabled={busy} onClick={() => move(route.page)}>重试</Button>}
+          {route.id && <Button disabled={busy} onClick={() => move(route.page, route.id)}>Reload activity</Button>}
+          {!route.id && mode === 'browse' && <Button disabled={busy} onClick={() => move(route.page)}>Try again</Button>}
         </div>}
 
         {mode === 'form' && <ActivityForm form={form} setForm={setForm} activity={editTarget} busy={busy}
           submit={submit} back={() => move(route.page, route.id)} />}
         {mode === 'preview' && draft && <>
-          <Heading title="发布预览">检查其他成员将看到的时间、地点和报名名额。</Heading>
+          <Heading title="Publication preview">Review the time, location and spots members will see.</Heading>
           <ActivityHeader item={draft} organizer={member.name} preview />
           <div className="rs-detail-grid">
-            <Facts item={draft} availability={`对外开放 ${draft.capacity} 席`} />
-            <section className="rs-panel rs-join" aria-label="发布操作">
-              <Button style="rs-primary" disabled={busy} onClick={() => void publish(draft)}>确认发布</Button>
-              <Button disabled={busy} onClick={revise}>返回编辑</Button>
+            <Facts item={draft} availability={`${draft.capacity} participant spots`} />
+            <section className="rs-panel rs-join" aria-label="Publication actions">
+              <Button style="rs-primary" disabled={busy} onClick={() => void publish(draft)}>Publish</Button>
+              <Button disabled={busy} onClick={revise}>Back to editing</Button>
             </section>
           </div>
           <Description note={draft.note} />
         </>}
         {mode === 'review' && draft && review && editTarget && <>
-          <Heading title="确认活动变更">{editTarget.title}</Heading>
-          <section className="rs-panel rs-change-preview" aria-label="新旧活动安排">
+          <Heading title="Confirm activity changes">{editTarget.title}</Heading>
+          <section className="rs-panel rs-change-preview" aria-label="Previous and new schedule">
             <Changes changes={review.changes} />
-            <p>将向 {review.count} 位已报名成员发送站内通知。现有报名会保留。</p>
+            <p>{review.count} registered members will be notified. Their registrations remain active.</p>
             <div className="rs-actions">
               <Button style="rs-primary" disabled={busy} onClick={() => void applyEdit(editTarget, draft, true)}>
-                保存并通知 {review.count} 人
+                Save and notify {review.count}
               </Button>
-              <Button disabled={busy} onClick={revise}>返回编辑</Button>
+              <Button disabled={busy} onClick={revise}>Back to editing</Button>
             </div>
           </section>
         </>}
-        {mode === 'browse' && route.id && !active && !error && <p role="status">正在载入活动…</p>}
+        {mode === 'browse' && route.id && !active && !error && <p role="status">Loading activity…</p>}
         {mode === 'browse' && active && <>
-          <Button style="rs-back" onClick={() => move(route.page)}>← 返回{backLabel}</Button>
+          <Button style="rs-back" onClick={() => move(route.page)}>← Back to {backLabel}</Button>
           <ActivityHeader item={active} organizer={active.organizer} />
           <div className="rs-detail-grid">
-            <Facts item={active} availability={`${active.active_count} 人已报名${isClosed(active) ? '' : ` · 剩余 ${spots(active)} 席`}`} />
-            <section className="rs-panel rs-join" aria-label="活动操作">
+            <Facts item={active} availability={`${active.active_count} registered${isClosed(active) ? '' : ` · ${spots(active)} spots left`}`} />
+            <section className="rs-panel rs-join" aria-label="Activity actions">
               <div><Chip item={active} member={member} /></div>
-              {active.cancelled ? <p>{host ? '你已取消这场活动。' : '发起者已取消这场活动。'}</p>
-                : isClosed(active) ? <p>活动已开始，报名已停止。</p>
+              {active.cancelled ? <p>{host ? 'You cancelled this activity.' : 'The organizer cancelled this activity.'}</p>
+                : isClosed(active) ? <p>The activity has started. Registration is closed.</p>
                 : host ? <>
-                  <Button disabled={busy} onClick={() => startForm(active)}>编辑活动</Button>
-                  <Button style="rs-danger" disabled={busy} onClick={() => setConfirmation('event')}>取消活动</Button>
+                  <Button disabled={busy} onClick={() => startForm(active)}>Edit activity</Button>
+                  <Button style="rs-danger" disabled={busy} onClick={() => setConfirmation('event')}>Cancel activity</Button>
                 </> : joined ? <>
-                  <Button disabled={busy} onClick={() => setConfirmation('registration')}>取消报名</Button>
-                  <Button onClick={showMine}>查看我的活动</Button>
-                </> : spots(active) ? <Button style="rs-primary" disabled={busy} onClick={() => void registration(active, 'PUT')}>立即报名</Button>
-                  : <Button disabled>已满员</Button>}
-              {latest && <Button disabled={busy} onClick={() => void showUpdate(latest, true)}>查看安排变更</Button>}
-              {active.last_cancelled_at && <p className="rs-muted">上次取消报名 · {time(active.last_cancelled_at)}</p>}
+                  <Button disabled={busy} onClick={() => setConfirmation('registration')}>Cancel registration</Button>
+                  <Button onClick={showMine}>View my activities</Button>
+                </> : spots(active) ? <Button style="rs-primary" disabled={busy} onClick={() => void registration(active, 'PUT')}>Join</Button>
+                  : <Button disabled>Full</Button>}
+              {latest && <Button disabled={busy} onClick={() => void showUpdate(latest, true)}>View schedule changes</Button>}
+              {active.last_cancelled_at && <p className="rs-muted">Last cancelled registration · {time(active.last_cancelled_at)}</p>}
             </section>
           </div>
-          {confirmation && <section className="rs-panel rs-dialog" aria-label="确认取消">
-            <h2>{confirmation === 'event' ? '确认取消活动？' : '确认取消报名？'}</h2>
-            <p>{confirmation === 'event' ? '活动会从发现页移除，参与者仍能在「我的活动」看到已取消状态。' : '你的名额将释放给其他成员。'}</p>
+          {confirmation && <section className="rs-panel rs-dialog" aria-label="Confirm cancellation">
+            <h2>{confirmation === 'event' ? 'Cancel this activity?' : 'Cancel your registration?'}</h2>
+            <p>{confirmation === 'event' ? 'The activity will leave Discover. Participants can still find it in My Activities.' : 'Your spot will become available to other members.'}</p>
             <div className="rs-actions">
               <Button style="rs-danger" disabled={busy} onClick={() => void (confirmation === 'event'
-                ? cancel(active) : registration(active, 'DELETE'))}>确认取消</Button>
-              <Button disabled={busy} onClick={() => setConfirmation(undefined)}>返回</Button>
+                ? cancel(active) : registration(active, 'DELETE'))}>Confirm cancellation</Button>
+              <Button disabled={busy} onClick={() => setConfirmation(undefined)}>Back</Button>
             </div>
           </section>}
           <Description note={active.note} />
+          <CoordinationPanels key={active.id} activity={active} host={host} questionId={route.question} />
           {host && <section className="rs-panel rs-description">
-            <h2>报名名单 · {active.active_count} 人</h2>
+            <h2>Roster · {active.active_count} registered</h2>
             {active.roster?.length ? <ul className="rs-members">{active.roster.map((row, index) =>
-              <li key={index}>{row.name}</li>)}</ul> : <p>暂时无人报名。</p>}
+              <li key={index}>{row.name}</li>)}</ul> : <p>No one has registered yet.</p>}
           </section>}
         </>}
         {mode === 'browse' && !route.id && route.page === 'discover' && <>
-          <Heading title="发现活动">浏览即将开始的社区活动</Heading>
+          <Heading title="Discover">Browse upcoming community activities</Heading>
           {spotlight && <Hero item={spotlight} member={member} open={() => move('discover', spotlight.id)} />}
-          <div className="rs-section-title"><h2>近期活动</h2><small>按开始时间排序</small></div>
-          <Filter group="活动类型" choices={categories} value={category} onSelect={setCategory} />
+          <div className="rs-section-title"><h2>Upcoming activities</h2><small>Sorted by start time</small></div>
+          <Filter group="Category" choices={categories} value={category} onSelect={setCategory}
+            label={choice => choice === 'All' ? choice : kindLabels[choice]} />
           {items ? <Cards items={spotlight ? items.slice(1) : items} member={member} changed={changed}
-            open={id => move('discover', id)} empty={spotlight ? '暂无其他近期活动。' : '该类型暂时没有近期活动。'} />
-            : !error && <p role="status">正在载入活动…</p>}
+            open={id => move('discover', id)} empty={spotlight ? 'No other upcoming activities.' : 'No upcoming activities in this category.'} />
+            : !error && <p role="status">Loading activity…</p>}
         </>}
         {mode === 'browse' && !route.id && route.page === 'mine' && <>
-          <Heading title="我的活动">查看报名和发起记录</Heading>
-          <Filter group="我的活动类型" choices={tabs} value={tab} onSelect={setTab} />
+          <Heading title="My Activities">View your registrations and activities you organize</Heading>
+          <Filter group="My Activities tabs" choices={tabs} value={tab} onSelect={setTab} />
           {items ? <Cards items={items} member={member} changed={changed} open={id => move('mine', id)}
-            empty="这里还没有活动记录。" /> : !error && <p role="status">正在载入活动…</p>}
+            empty="No activities yet." /> : !error && <p role="status">Loading activity…</p>}
         </>}
         {mode === 'browse' && !route.id && route.page === 'updates' && <>
-          <Heading title="活动通知">{member.name}的活动更新</Heading>
+          <Heading title="Activity Updates">Updates for {member.name}</Heading>
           {updates.length ? <ul className="rs-update-list">{updates.map(update => <li key={update.id}>
-            <button type="button" className="rs-button rs-update" aria-expanded={openUpdate === update.id}
-              aria-controls={`rs-update-${update.id}`} disabled={busy} onClick={() => void showUpdate(update, false)}>
+            <button type="button" className="rs-button rs-update" disabled={busy} onClick={() => void showUpdate(update)}
+              aria-expanded={update.kind === 'schedule' ? openUpdate === update.id : undefined}
+              aria-controls={update.kind === 'schedule' ? `rs-update-${update.id}` : undefined}>
               <span><strong>{update.title}</strong><span className="rs-card-meta">
-                {update.changes.map(change => labels[change.field]).join('、')}有变更
+                {update.kind === 'reply' ? 'Reply to your question' : update.changes.map(change => labels[change.field]).join(' and ') + ' changed'}
               </span></span>
-              <span className="rs-chip" data-tone={update.read_at ? undefined : 'open'}>{update.read_at ? '已读' : '未读'}</span>
+              <span className="rs-chip" data-tone={update.read_at ? undefined : 'open'}>{update.read_at ? 'Read' : 'Unread'}</span>
             </button>
-            <section hidden={openUpdate !== update.id} id={`rs-update-${update.id}`}
-              className="rs-panel rs-change-preview" aria-label="活动变更详情">
+            {update.kind === 'schedule' && <section hidden={openUpdate !== update.id} id={`rs-update-${update.id}`}
+              className="rs-panel rs-change-preview" aria-label="Schedule update details">
               <Changes changes={update.changes} />
-              <div className="rs-actions"><Button style="rs-primary" onClick={() => move('updates', update.activity_id)}>查看活动</Button></div>
-            </section>
-          </li>)}</ul> : <p className="rs-panel rs-empty">暂时没有活动通知。</p>}
+              <div className="rs-actions"><Button style="rs-primary" onClick={() => move('updates', update.activity_id)}>View activity</Button></div>
+            </section>}
+          </li>)}</ul> : updatesReady ? <p className="rs-panel rs-empty">No activity updates yet.</p>
+            : !error && <p role="status">Loading activity updates…</p>}
         </>}
       </main>
     </div>

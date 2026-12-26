@@ -9,7 +9,7 @@ export default defineConfig({
     baseURL: process.env.ROOMSYNC_BROWSER_URL ?? 'http://127.0.0.1:8766',
     channel: 'chrome',
     timezoneId: 'America/New_York',
-    locale: 'zh-CN',
+    locale: 'en-US',
     colorScheme: 'light',
     trace: 'retain-on-failure',
   },

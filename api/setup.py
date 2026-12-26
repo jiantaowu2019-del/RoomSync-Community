@@ -7,24 +7,27 @@ import psycopg
 
 DEFAULT_DSN = "postgresql://roomsync@127.0.0.1:55436/roomsync_community"
 MEMBERS = [
-    ("casey", "Casey"), ("zhou", "小周"), ("lin", "林然"), ("jamie", "Jamie"),
+    ("casey", "Casey"), ("zhou", "Zhou"), ("lin", "Lin"), ("jamie", "Jamie"),
     ("mina", "Mina"), ("olivia", "Olivia"), ("alex", "Alex"),
 ]
 EVENTS = [
-    ("badminton", "lin", "周末羽毛球", "运动", 0, 14, "北区体育馆 · 2 号场", 6,
-     "双打轮换，欢迎新手。请穿室内运动鞋，自带球拍，提前 10 分钟在场边集合。",
+    ("badminton", "lin", "Weekend Badminton", "运动", 0, 14, "North Sports Hall · Court 2", 6,
+     "Rotating doubles. Bring a racket and indoor shoes, and arrive ten minutes early.",
      ("casey", "jamie", "mina", "olivia", "alex")),
-    ("boardgames", "mina", "周六桌游夜", "桌游", 0, 19, "社区活动中心 · 多功能室", 4,
-     "从一轮轻量合作桌游开始，现场讲规则。", ("alex", "zhou", "jamie", "lin")),
-    ("walk", "jamie", "河边晨走", "户外", 1, 9, "河滨公园 · 东门", 8,
-     "沿河往返，约 4 公里。记得带水，穿适合步行的鞋。", ("lin", "casey", "olivia")),
-    ("lunch", "casey", "周日社区午餐", "聚餐", 1, 12, "社区中心 · 公共餐区", 8,
-     "带一份方便分享的小食。餐区有水和餐具，可以现场自取。", ("zhou", "lin")),
+    ("boardgames", "mina", "Saturday Board Games", "桌游", 0, 19, "Community Center · Multipurpose Room", 4,
+     "We'll start with a short cooperative game and explain the rules at the table.", ("alex", "zhou", "jamie", "lin")),
+    ("walk", "jamie", "Riverside Morning Walk", "户外", 1, 9, "Riverside Park · East Gate", 8,
+     "A four-kilometer out-and-back walk. Bring water and walking shoes.", ("lin", "casey", "olivia")),
+    ("lunch", "casey", "Sunday Community Lunch", "聚餐", 1, 12, "Community Center · Dining Area", 8,
+     "Bring a snack to share. Water and tableware are available at the venue.", ("zhou", "lin")),
+    ("beginnerbadminton", "casey", "Beginner Badminton", "运动", 0, 16, "North Sports Hall · Court 3", 6,
+     "A casual doubles session. Bring a racket and indoor shoes.", ()),
 ]
 
 
 def initialize(db, fixtures=False):
-    db.execute(Path(__file__).with_name("schema.sql").read_text(encoding="utf-8"))
+    for filename in ("schema.sql", "coordination.sql"):
+        db.execute(Path(__file__).with_name(filename).read_text(encoding="utf-8"))
     with db.cursor() as cursor:
         cursor.executemany("INSERT INTO members VALUES (%s, %s) ON CONFLICT DO NOTHING", MEMBERS)
     if not fixtures:
@@ -38,7 +41,7 @@ def initialize(db, fixtures=False):
                       AT TIME ZONE 'America/New_York', %s, %s, %s)
             ON CONFLICT (id) DO NOTHING RETURNING id
         """, (activity_id, host, title, kind, day, hour, place, capacity, note)).fetchone()
-        if result:
+        if result and members:
             with db.cursor() as cursor:
                 cursor.executemany("INSERT INTO registrations (activity_id, member_id) VALUES (%s, %s)",
                                    [(activity_id, member) for member in members])

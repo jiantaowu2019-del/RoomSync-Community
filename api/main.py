@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 
 from .setup import DEFAULT_DSN
 
@@ -27,13 +27,20 @@ class Login(BaseModel):
 
 
 class Draft(BaseModel):
-    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    model_config = ConfigDict(extra="forbid")
     title: str = Field(min_length=1, max_length=55)
     kind: Literal["运动", "桌游", "户外", "聚餐", "其他"]
     starts: AwareDatetime
     place: str = Field(min_length=1, max_length=100)
     capacity: int = Field(strict=True, ge=1, le=99)
     note: str = Field(max_length=600)
+
+    @field_validator("title", "place", "note")
+    @classmethod
+    def valid_activity_text(cls, value, info):
+        if (info.field_name != "note" and not value.strip()) or "\x00" in value:
+            raise ValueError("Enter valid activity text.")
+        return value
 
 
 class Publication(Draft):
@@ -43,6 +50,11 @@ class Publication(Draft):
 class Edit(Draft):
     revision: int
     confirm: bool = False
+
+
+class Content(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    body: str
 
 
 def fail(code, detail):
@@ -68,7 +80,7 @@ def current_member(request: Request, db: Database):
         WHERE token_hash = %s AND expires_at > now()
     """, (digest(token),)).fetchone()
     if member is None:
-        fail(401, "请登录本地体验账号。")
+        fail(401, "Sign in to a local demo account.")
     return member
 
 
@@ -79,7 +91,7 @@ Member = Annotated[dict, Depends(current_member, scope="function")]
 async def local_origin(request, call_next):
     origin = request.headers.get("origin")
     if request.method not in ("GET", "HEAD", "OPTIONS") and origin and origin != str(request.base_url).rstrip("/"):
-        return JSONResponse({"detail": "请从 RoomSync 本地页面提交操作。"}, status_code=403)
+        return JSONResponse({"detail": "Submit this action from the local RoomSync page."}, status_code=403)
     result = await call_next(request)
     if request.url.path.startswith("/api/"):
         result.headers["Cache-Control"] = "no-store"
@@ -90,10 +102,10 @@ async def local_origin(request, call_next):
 def login(body: Login, request: Request, response: Response, db: Database):
     expected = DEMO_PASSWORDS.get(body.account)
     if expected is None or not secrets.compare_digest(body.password.encode(), expected.encode()):
-        fail(401, "账号或密码有误，请检查后重试。")
+        fail(401, "Check your account and password, then try again.")
     member = db.execute("SELECT id, name FROM members WHERE id = %s", (body.account,)).fetchone()
     if member is None:
-        fail(503, "请先初始化本地数据库。")
+        fail(503, "Set up the local database first.")
     old = request.cookies.get(SESSION)
     if old:
         db.execute("DELETE FROM sessions WHERE token_hash = %s", (digest(old),))
@@ -137,7 +149,7 @@ ACTIVITIES = """
 def activity_view(db, member_id, activity_id):
     a = db.execute(ACTIVITIES + " WHERE a.id = %s", (member_id, activity_id)).fetchone()
     if a is None:
-        fail(404, "找不到这场活动。")
+        fail(404, "Activity not found.")
     if a["organizer_id"] == member_id:
         a["roster"] = db.execute("""
             SELECT m.name FROM registrations r JOIN members m ON m.id = r.member_id
@@ -174,7 +186,7 @@ def detail(activity_id: str, db: Database, member: Member):
 
 def future(starts):
     if starts <= datetime.now(timezone.utc):
-        fail(422, "请选择未来的开始时间。")
+        fail(422, "Choose a start time in the future.")
 
 
 @app.post("/api/activities", status_code=201)
@@ -192,24 +204,24 @@ def publish(body: Publication, db: Database, member: Member):
             existing = db.execute("SELECT id, organizer_id FROM activities WHERE publish_key = %s",
                                   (body.key,)).fetchone()
     if existing["organizer_id"] != member["id"]:
-        fail(409, "发布凭据已使用，请重新预览。")
+        fail(409, "This publication key has already been used. Preview the activity again.")
     return activity_view(db, member["id"], existing["id"])
 
 
 def lock_activity(db, activity_id, organizer=None):
     activity = db.execute("SELECT * FROM activities WHERE id = %s FOR UPDATE", (activity_id,)).fetchone()
     if activity is None:
-        fail(404, "找不到这场活动。")
+        fail(404, "Activity not found.")
     if organizer and organizer != activity["organizer_id"]:
-        fail(403, "只有发起者可以管理这场活动。")
+        fail(403, "Only the organizer can manage this activity.")
     return activity
 
 
 def require_upcoming(activity):
     if activity["cancelled_at"]:
-        fail(409, "活动已取消，请返回活动详情。")
+        fail(409, "This activity is cancelled. Return to the activity details.")
     if activity["starts"] <= datetime.now(timezone.utc):
-        fail(409, "活动已开始，请返回活动详情查看当前状态。")
+        fail(409, "This activity has started. Return to the activity details.")
 
 
 def bump(db, activity_id):
@@ -221,14 +233,14 @@ def join(activity_id: str, db: Database, member: Member):
     activity = lock_activity(db, activity_id)
     require_upcoming(activity)
     if activity["organizer_id"] == member["id"]:
-        fail(403, "发起者无需报名自己的活动。")
+        fail(403, "Organizers do not register for their own activities.")
     registered = db.execute("""
         SELECT member_id FROM registrations WHERE activity_id = %s AND cancelled_at IS NULL
     """, (activity_id,)).fetchall()
     if any(row["member_id"] == member["id"] for row in registered):
         return activity_view(db, member["id"], activity_id)
     if len(registered) >= activity["capacity"]:
-        fail(409, "最后一个名额已被占用。你仍可查看活动详情。")
+        fail(409, "The last spot was just taken. You can still view the activity details.")
     db.execute("INSERT INTO registrations (activity_id, member_id) VALUES (%s, %s)", (activity_id, member["id"]))
     bump(db, activity_id)
     return activity_view(db, member["id"], activity_id)
@@ -263,13 +275,13 @@ def edit(activity_id: str, body: Edit, db: Database, member: Member):
     activity = lock_activity(db, activity_id, member["id"])
     require_upcoming(activity)
     if body.revision != activity["revision"]:
-        fail(409, "活动或报名人数已变化。请重新载入活动后检查更改。")
+        fail(409, "The activity or its registrations have changed. Reload the activity and review your changes.")
     future(body.starts)
     active = db.execute("""
         SELECT member_id FROM registrations WHERE activity_id = %s AND cancelled_at IS NULL ORDER BY id
     """, (activity_id,)).fetchall()
     if active and any(getattr(body, key) != activity[key] for key in ("title", "kind", "capacity")):
-        fail(409, "已有成员报名，活动名称、类型和名额已锁定。")
+        fail(409, "People have registered. The title, category and capacity are locked.")
 
     changes = []
     if body.starts != activity["starts"]:
@@ -294,11 +306,99 @@ def edit(activity_id: str, body: Edit, db: Database, member: Member):
     return {"activity": activity_view(db, member["id"], activity_id), "notified": len(active) if changes else 0}
 
 
+def coordination_view(db, activity_id):
+    note = db.execute("SELECT body FROM activity_pinned_notes WHERE activity_id = %s", (activity_id,)).fetchone()
+    questions = db.execute("""
+        SELECT q.id, q.body, q.created_at, m.name AS author, q.author_id = a.organizer_id AS organizer
+        FROM activity_questions q JOIN members m ON m.id = q.author_id
+        JOIN activities a ON a.id = q.activity_id WHERE q.activity_id = %s ORDER BY q.id
+    """, (activity_id,)).fetchall()
+    by_id = {question["id"]: question for question in questions}
+    for question in questions:
+        question["replies"] = []
+    for reply in db.execute("""
+        SELECT r.id, r.question_id, r.body, r.created_at, m.name AS author, r.author_id = a.organizer_id AS organizer
+        FROM activity_replies r JOIN activity_questions q ON q.id = r.question_id
+        JOIN members m ON m.id = r.author_id JOIN activities a ON a.id = q.activity_id
+        WHERE q.activity_id = %s ORDER BY r.id
+    """, (activity_id,)):
+        by_id[reply.pop("question_id")]["replies"].append(reply)
+    return {"pinned_note": note["body"] if note else None, "questions": questions}
+
+
+def require_coordination_open(activity):
+    if activity["cancelled_at"]:
+        fail(409, "This activity is cancelled. Its discussion and pinned note are read-only.")
+
+
+def validate_content(body, limit):
+    if not body.strip() or "\x00" in body or len(body) > limit:
+        fail(422, f"Enter text between 1 and {limit} characters.")
+
+
+@app.get("/api/activities/{activity_id}/coordination")
+def get_coordination(activity_id: str, db: Database, member: Member):
+    if db.execute("SELECT id FROM activities WHERE id = %s FOR SHARE", (activity_id,)).fetchone() is None:
+        fail(404, "Activity not found.")
+    return coordination_view(db, activity_id)
+
+
+@app.put("/api/activities/{activity_id}/pinned-note")
+def save_pinned_note(activity_id: str, content: Content, db: Database, member: Member):
+    require_coordination_open(lock_activity(db, activity_id, member["id"]))
+    validate_content(content.body, 600)
+    db.execute("""
+        INSERT INTO activity_pinned_notes (activity_id, body) VALUES (%s, %s)
+        ON CONFLICT (activity_id) DO UPDATE SET body = excluded.body
+    """, (activity_id, content.body))
+    return coordination_view(db, activity_id)
+
+
+@app.delete("/api/activities/{activity_id}/pinned-note")
+def remove_pinned_note(activity_id: str, db: Database, member: Member):
+    require_coordination_open(lock_activity(db, activity_id, member["id"]))
+    db.execute("DELETE FROM activity_pinned_notes WHERE activity_id = %s", (activity_id,))
+    return coordination_view(db, activity_id)
+
+
+@app.post("/api/activities/{activity_id}/questions", status_code=201)
+def ask_question(activity_id: str, content: Content, db: Database, member: Member):
+    require_coordination_open(lock_activity(db, activity_id))
+    validate_content(content.body, 1200)
+    db.execute("INSERT INTO activity_questions (activity_id, author_id, body) VALUES (%s, %s, %s)",
+               (activity_id, member["id"], content.body))
+    return coordination_view(db, activity_id)
+
+
+@app.post("/api/activities/{activity_id}/questions/{question_id}/replies", status_code=201)
+def reply_to_question(activity_id: str, question_id: int, content: Content, db: Database, member: Member):
+    activity = lock_activity(db, activity_id)
+    require_coordination_open(activity)
+    validate_content(content.body, 1200)
+    question = db.execute("SELECT author_id FROM activity_questions WHERE id = %s AND activity_id = %s",
+                          (question_id, activity_id)).fetchone()
+    if question is None:
+        fail(404, "Question not found in this activity.")
+    reply = db.execute("""
+        INSERT INTO activity_replies (question_id, author_id, body) VALUES (%s, %s, %s) RETURNING id
+    """, (question_id, member["id"], content.body)).fetchone()
+    if question["author_id"] != member["id"]:
+        notice = db.execute("""
+            INSERT INTO activity_updates (activity_id, title, changes, reply_id)
+            VALUES (%s, %s, '[]', %s) RETURNING id
+        """, (activity_id, activity["title"], reply["id"])).fetchone()
+        db.execute("INSERT INTO update_recipients (update_id, member_id) VALUES (%s, %s)",
+                   (notice["id"], question["author_id"]))
+    return coordination_view(db, activity_id)
+
+
 @app.get("/api/updates")
 def list_updates(db: Database, member: Member):
     return db.execute("""
-        SELECT u.id, u.activity_id, u.title, u.changes, r.read_at
+        SELECT u.id, u.activity_id, u.title, u.changes, r.read_at, reply.question_id,
+               CASE WHEN u.reply_id IS NULL THEN 'schedule' ELSE 'reply' END AS kind
         FROM activity_updates u JOIN update_recipients r ON r.update_id = u.id
+        LEFT JOIN activity_replies reply ON reply.id = u.reply_id
         WHERE r.member_id = %s ORDER BY u.id DESC
     """, (member["id"],)).fetchall()
 
@@ -310,7 +410,7 @@ def read_update(update_id: int, db: Database, member: Member):
         WHERE update_id = %s AND member_id = %s RETURNING read_at
     """, (update_id, member["id"])).fetchone()
     if row is None:
-        fail(404, "找不到这条活动通知。")
+        fail(404, "Activity update not found.")
     return row
 
 
