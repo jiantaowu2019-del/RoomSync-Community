@@ -69,16 +69,27 @@ test('regional discovery supports publication in two counties and public signup 
     await host.getByRole('combobox', { name: 'County', exact: true }).selectOption('us-ny-kings')
     await expect(card(host, titleBrooklyn)).toBeVisible()
     await expect(card(host, titleQueens)).toHaveCount(0)
-    await host.getByRole('combobox', { name: 'County', exact: true }).selectOption('us-ny-nassau')
-    await expect(host.getByText('No upcoming activities in this category.')).toBeVisible()
+    const [nassau] = await Promise.all([
+      host.waitForResponse(response => new URL(response.url()).searchParams.get('county_id') === 'us-ny-nassau'),
+      host.getByRole('combobox', { name: 'County', exact: true }).selectOption('us-ny-nassau'),
+    ])
+    expect(nassau.ok()).toBe(true)
+    expect((await nassau.json() as { county_id: string }[]).every(item => item.county_id === 'us-ny-nassau')).toBe(true)
+    await expect(card(host, titleQueens)).toHaveCount(0)
+    await expect(card(host, titleBrooklyn)).toHaveCount(0)
     await host.getByRole('combobox', { name: 'County', exact: true }).selectOption('')
     await expect(card(host, titleQueens)).toBeVisible()
     await expect(card(host, titleBrooklyn)).toBeVisible()
     await expect(host.getByText('Weekend Badminton')).toHaveCount(0)
     await button(host, 'Food').click()
     await expect(card(host, titleQueens)).toBeVisible()
-    await button(host, 'Sports').click()
-    await expect(host.getByText('No upcoming activities in this category.')).toBeVisible()
+    const [sports] = await Promise.all([
+      host.waitForResponse(response => new URL(response.url()).searchParams.get('kind') === '运动'),
+      button(host, 'Sports').click(),
+    ])
+    expect(sports.ok()).toBe(true)
+    expect((await sports.json() as { kind: string }[]).every(item => item.kind === '运动')).toBe(true)
+    await expect(card(host, titleQueens)).toHaveCount(0)
     await button(host, 'All').click()
     await host.getByRole('combobox', { name: 'State', exact: true }).selectOption('')
     await expect(host.getByText('Weekend Badminton', { exact: true })).toBeVisible()
