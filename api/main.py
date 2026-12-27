@@ -10,13 +10,14 @@ import psycopg
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
-from psycopg import sql
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 
 from .attendance import activity_calendar, configured_ledger_origin, https_map_url
+from .discussion import validate_content, withdraw_content
 from .friends import find_member, friend_requests, respond_to_friend_request, send_friend_request, validate_invitees
+from .local_posts import POSTS, lock_post, post_view
 from .setup import DEFAULT_DSN
 
 app = FastAPI(title="RoomSync Community")
@@ -62,6 +63,7 @@ class Publication(Draft):
     county_id: str = Field(min_length=1, max_length=80)
     visibility: Literal["public", "invite_only"] = "public"
     invitees: list[Annotated[str, Field(min_length=1, max_length=64)]] = Field(default_factory=list, max_length=100)
+    source_post_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
 
 
 class Edit(Draft):
@@ -71,6 +73,15 @@ class Edit(Draft):
 
 class Content(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    body: str
+
+
+class SelectedCounty(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    county_id: str = Field(min_length=1, max_length=80)
+
+
+class LocalPostDraft(SelectedCounty):
     body: str
 
 
@@ -180,6 +191,92 @@ def regions(db: Database, member: Member):
     """).fetchall()
 
 
+def region_filter(db, state_id, county_id):
+    if county_id is not None:
+        county = county_region(db, county_id)
+        if state_id is not None and county["state_id"] != state_id:
+            fail(422, "Choose a county in the selected state.")
+        return " AND c.id = %s", [county_id]
+    if state_id is not None:
+        if db.execute("SELECT 1 FROM states WHERE id = %s", (state_id,)).fetchone() is None:
+            fail(422, "Choose a supported state.")
+        return " AND c.state_id = %s", [state_id]
+    return "", []
+
+
+@app.get("/api/discover/county")
+def preferred_county(db: Database, member: Member):
+    return db.execute("""
+        SELECT p.county_id, c.state_id FROM discover_preferences p
+        JOIN counties c ON c.id = p.county_id WHERE p.member_id = %s
+    """, (member["id"],)).fetchone()
+
+
+@app.put("/api/discover/county")
+def choose_county(body: SelectedCounty, db: Database, member: Member):
+    county = county_region(db, body.county_id)
+    db.execute("""
+        INSERT INTO discover_preferences (member_id, county_id) VALUES (%s, %s)
+        ON CONFLICT (member_id) DO UPDATE SET county_id = excluded.county_id
+    """, (member["id"], body.county_id))
+    return {"county_id": body.county_id, "state_id": county["state_id"]}
+
+
+@app.get("/api/local-posts")
+def list_local_posts(db: Database, member: Member, state_id: str | None = None, county_id: str | None = None):
+    if state_id is None and county_id is None:
+        preferred = preferred_county(db, member)
+        if preferred is None:
+            return []
+        county_id = preferred["county_id"]
+    where, args = region_filter(db, state_id, county_id)
+    return db.execute(POSTS + " WHERE TRUE" + where + " ORDER BY p.created_at DESC, p.id",
+                      [member["id"], *args]).fetchall()
+
+
+@app.post("/api/local-posts", status_code=201)
+def create_local_post(body: LocalPostDraft, db: Database, member: Member):
+    validate_content(body.body, 1200)
+    county_region(db, body.county_id)
+    post_id = uuid4().hex
+    db.execute("INSERT INTO local_posts (id, author_id, county_id, body) VALUES (%s, %s, %s, %s)",
+               (post_id, member["id"], body.county_id, body.body))
+    return post_view(db, member["id"], post_id)
+
+
+@app.get("/api/local-posts/{post_id}")
+def get_local_post(post_id: str, db: Database, member: Member):
+    lock_post(db, post_id, read=True)
+    return post_view(db, member["id"], post_id)
+
+
+@app.post("/api/local-posts/{post_id}/replies", status_code=201)
+def reply_to_local_post(post_id: str, body: Content, db: Database, member: Member):
+    if lock_post(db, post_id)["withdrawn_at"]:
+        fail(409, "This post has been withdrawn.")
+    validate_content(body.body, 1200)
+    db.execute("INSERT INTO local_post_replies (post_id, author_id, body) VALUES (%s, %s, %s)",
+               (post_id, member["id"], body.body))
+    return post_view(db, member["id"], post_id)
+
+
+@app.delete("/api/local-posts/{post_id}")
+def withdraw_local_post(post_id: str, db: Database, member: Member):
+    lock_post(db, post_id)
+    withdraw_content(db, member["id"], "local_posts", post_id)
+    return post_view(db, member["id"], post_id)
+
+
+@app.delete("/api/local-posts/{post_id}/replies/{reply_id}")
+def withdraw_local_reply(post_id: str, reply_id: int, db: Database, member: Member):
+    lock_post(db, post_id)
+    if not db.execute("SELECT 1 FROM local_post_replies WHERE post_id = %s AND id = %s",
+                      (post_id, reply_id)).fetchone():
+        fail(404, "Reply not found on this local post.")
+    withdraw_content(db, member["id"], "local_post_replies", reply_id)
+    return post_view(db, member["id"], post_id)
+
+
 @app.get("/api/friends")
 def list_friends(db: Database, member: Member):
     return friend_requests(db, member["id"])
@@ -259,18 +356,8 @@ def list_activities(db: Database, member: Member,
     if kind:
         query += " AND a.kind = %s"
         args.append(kind)
-    if county_id is not None:
-        county = county_region(db, county_id)
-        if state_id is not None and county["state_id"] != state_id:
-            fail(422, "Choose a county in the selected state.")
-        query += " AND a.county_id = %s"
-        args.append(county_id)
-    elif state_id is not None:
-        if db.execute("SELECT 1 FROM states WHERE id = %s", (state_id,)).fetchone() is None:
-            fail(422, "Choose a supported state.")
-        query += " AND c.state_id = %s"
-        args.append(state_id)
-    return db.execute(query + " ORDER BY a.starts, a.id", args).fetchall()
+    where, region_args = region_filter(db, state_id, county_id)
+    return db.execute(query + where + " ORDER BY a.starts, a.id", args + region_args).fetchall()
 
 
 @app.get("/api/activities/{activity_id}")
@@ -285,10 +372,27 @@ def future(starts):
         fail(422, "Choose a start time in the future.")
 
 
+def publication_for_key(db, key):
+    return db.execute("""
+        SELECT a.id, a.organizer_id, p.id AS source_post_id FROM activities a
+        LEFT JOIN local_posts p ON p.activity_id = a.id WHERE a.publish_key = %s
+    """, (key,)).fetchone()
+
+
 @app.post("/api/activities", status_code=201)
 def publish(body: Publication, db: Database, member: Member):
-    existing = db.execute("SELECT id, organizer_id FROM activities WHERE publish_key = %s", (body.key,)).fetchone()
+    source = lock_post(db, body.source_post_id) if body.source_post_id else None
+    if source and source["author_id"] != member["id"]:
+        fail(403, "Only the post author can create its activity.")
+    existing = publication_for_key(db, body.key)
     if existing is None:
+        if source:
+            if source["activity_id"]:
+                fail(409, "This post already has a published activity.")
+            if source["withdrawn_at"]:
+                fail(409, "This post has been withdrawn.")
+            if body.visibility != "public" or body.county_id != source["county_id"]:
+                fail(422, "Publish a public activity in the post's county.")
         future(body.starts)
         county_region(db, body.county_id)
         validate_invitees(db, member["id"], body.invitees, body.visibility)
@@ -304,9 +408,13 @@ def publish(body: Publication, db: Database, member: Member):
                 cursor.executemany("INSERT INTO activity_invitations (activity_id, member_id) VALUES (%s, %s)",
                                    [(existing["id"], username) for username in body.invitees])
         if existing is None:
-            existing = db.execute("SELECT id, organizer_id FROM activities WHERE publish_key = %s",
-                                  (body.key,)).fetchone()
-    if existing["organizer_id"] != member["id"]:
+            existing = publication_for_key(db, body.key)
+        else:
+            if source:
+                db.execute("UPDATE local_posts SET activity_id = %s WHERE id = %s",
+                           (existing["id"], source["id"]))
+            existing["source_post_id"] = body.source_post_id
+    if existing["organizer_id"] != member["id"] or existing["source_post_id"] != body.source_post_id:
         fail(409, "This publication key has already been used. Preview the activity again.")
     return activity_view(db, member["id"], existing["id"])
 
@@ -529,11 +637,6 @@ def require_coordination_open(activity):
         fail(409, "This activity is cancelled. Its discussion and pinned note are read-only.")
 
 
-def validate_content(body, limit):
-    if not body.strip() or "\x00" in body or len(body) > limit:
-        fail(422, f"Enter text between 1 and {limit} characters.")
-
-
 @app.get("/api/activities/{activity_id}/coordination")
 def get_coordination(activity_id: str, db: Database, member: Member):
     lock_activity(db, activity_id, member["id"], read=True)
@@ -591,30 +694,14 @@ def reply_to_question(activity_id: str, question_id: int, content: Content, db: 
     return coordination_view(db, activity_id, member["id"])
 
 
-def withdraw_post(db, activity_id, member_id, table, post_id):
-    # All discussion writes hold the activity lock, including cancellation.
-    relation = sql.Identifier(table)
-    post = db.execute(sql.SQL("SELECT author_id, withdrawn_at FROM {} WHERE id = %s").format(relation),
-                      (post_id,)).fetchone()
-    if post["author_id"] != member_id:
-        fail(403, "Only the author can withdraw this post.")
-    if not post["withdrawn_at"]:
-        changed = db.execute(sql.SQL("""
-            UPDATE {} SET body = NULL, withdrawn_at = statement_timestamp()
-            WHERE id = %s AND statement_timestamp() < created_at + interval '120 seconds'
-        """).format(relation), (post_id,))
-        if not changed.rowcount:
-            fail(409, "Posts can be withdrawn for 120 seconds after posting.")
-    return coordination_view(db, activity_id, member_id)
-
-
 @app.delete("/api/activities/{activity_id}/questions/{question_id}")
 def withdraw_question(activity_id: str, question_id: int, db: Database, member: Member):
     require_coordination_open(lock_activity(db, activity_id, member["id"]))
     if not db.execute("SELECT 1 FROM activity_questions WHERE id = %s AND activity_id = %s",
                       (question_id, activity_id)).fetchone():
         fail(404, "Question not found in this activity.")
-    return withdraw_post(db, activity_id, member["id"], "activity_questions", question_id)
+    withdraw_content(db, member["id"], "activity_questions", question_id)
+    return coordination_view(db, activity_id, member["id"])
 
 
 @app.delete("/api/activities/{activity_id}/questions/{question_id}/replies/{reply_id}")
@@ -625,7 +712,8 @@ def withdraw_reply(activity_id: str, question_id: int, reply_id: int, db: Databa
         WHERE r.id = %s AND q.id = %s AND q.activity_id = %s
     """, (reply_id, question_id, activity_id)).fetchone():
         fail(404, "Reply not found in this activity.")
-    return withdraw_post(db, activity_id, member["id"], "activity_replies", reply_id)
+    withdraw_content(db, member["id"], "activity_replies", reply_id)
+    return coordination_view(db, activity_id, member["id"])
 
 
 @app.get("/api/updates")

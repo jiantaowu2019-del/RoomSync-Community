@@ -119,9 +119,10 @@ export const toLocalInput = (value: string) => {
 }
 export const blankDraft: FormDraft = { title: '', kind: '运动', starts: '', place: '', map_url: null, county_id: null, capacity: '', note: '' }
 
-export function ActivityForm({ form, setForm, activity, busy, submit, back, regions, audience }: {
+export function ActivityForm({ form, setForm, activity, busy, submit, back, regions, audience, lockedRegion }: {
   form: FormDraft; setForm: (draft: FormDraft) => void; activity: Activity | null;
   busy: boolean; submit: (draft: Draft) => void; back: () => void; regions: RegionState[]; audience?: ReactNode
+  lockedRegion?: string
 }) {
   const locked = !!activity?.active_count
   const [stateId, setStateId] = useState(activity?.state_id ?? regions.find(state =>
@@ -169,9 +170,10 @@ export function ActivityForm({ form, setForm, activity, busy, submit, back, regi
         <input name="place" required maxLength={100} placeholder="e.g., North Sports Hall, Court 2"
           value={form.place} onChange={e => set('place', e.target.value)} />
       </label>
-      <RegionPicker states={regions} stateId={stateId} countyId={form.county_id ?? ''}
+      {lockedRegion ? <div className="rs-field rs-wide">Region <p className="rs-muted">{lockedRegion}</p></div>
+        : <RegionPicker states={regions} stateId={stateId} countyId={form.county_id ?? ''}
         onState={id => { setStateId(id); set('county_id', null) }}
-        onCounty={id => set('county_id', id || null)} required={!activity || !!stateId} />
+        onCounty={id => set('county_id', id || null)} required={!activity || !!stateId} />}
       <label className="rs-field">Participant spots
         <input type="number" name="capacity" required readOnly={locked} min={1} max={99} step={1}
           value={form.capacity} onChange={e => set('capacity', e.target.value)} />

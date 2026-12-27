@@ -26,7 +26,7 @@ EVENTS = [
 
 
 def initialize(db, fixtures=False):
-    for filename in ("schema.sql", "coordination.sql", "attendance.sql", "regions.sql", "invitations.sql"):
+    for filename in ("schema.sql", "coordination.sql", "attendance.sql", "regions.sql", "invitations.sql", "local_posts.sql"):
         db.execute(Path(__file__).with_name(filename).read_text(encoding="utf-8"))
     with db.cursor() as cursor:
         cursor.executemany("INSERT INTO members VALUES (%s, %s) ON CONFLICT DO NOTHING", MEMBERS)

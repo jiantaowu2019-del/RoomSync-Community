@@ -7,6 +7,7 @@ export type Member = { id: string; name: string }
 export type FriendRelationship = { id: number; username: string; name: string; status: 'pending' | 'accepted' | 'declined'; incoming: boolean }
 export type Visibility = 'public' | 'invite_only'
 export type RegionState = { id: string; name: string; counties: { id: string; name: string }[] }
+export type CountyPreference = { county_id: string; state_id: string }
 export type Draft = {
   title: string
   kind: Kind
@@ -38,10 +39,16 @@ export type Change = { field: 'starts' | 'place'; before: string; after: string 
 export type Update = {
   id: number; activity_id: string; title: string; changes: Change[]; read_at: string | null
 } & ({ kind: 'schedule'; question_id: null } | { kind: 'reply'; question_id: number; reply_withdrawn: boolean })
-export type Post = {
-  id: number; body: string | null; created_at: string; author: string; organizer: boolean
+export type DiscussionText = {
+  body: string | null; created_at: string; author: string
   withdrawn: boolean; withdraw_until: string | null
 }
+export type Post = DiscussionText & { id: number; organizer: boolean }
+export type LocalReply = DiscussionText & { id: number }
+export type LocalPost = DiscussionText & CountyPreference & {
+  id: string; region_name: string; is_author: boolean; activity_id: string | null; reply_count: number
+}
+export type LocalThread = LocalPost & { replies: LocalReply[] }
 export type Question = Post & { replies: Post[] }
 export type Coordination = { pinned_note: string | null; questions: Question[] }
 export type Review = { changes: Change[]; count: number }

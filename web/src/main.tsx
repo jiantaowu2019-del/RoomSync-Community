@@ -2,11 +2,13 @@ import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Bell, CalendarDays, Compass, UsersRound } from 'lucide-react'
 import { ApiError, kindLabels, kinds, message, request, type Activity, type Draft, type EditResult,
-  type FriendRelationship, type Member, type RegionState, type Review, type Update, type Visibility } from './api'
+  type CountyPreference, type FriendRelationship, type LocalPost, type Member, type RegionState,
+  type Review, type Update, type Visibility } from './api'
 import { CoordinationPanels } from './coordination'
 import { PrivateLedger, ShareActivity } from './attendance'
 import { RegionPicker, regionName } from './regions'
 import { AudiencePicker, FriendsPage } from './friends'
+import { LocalPostDetail, LocalPosts } from './localPosts'
 import { ActivityForm, ActivityHeader, blankDraft, Button, Cards, Changes, Chip, Description, Facts, Filter,
   Heading, Hero, isClosed, labels, spots, time, toLocalInput, type FormDraft } from './views'
 import './prototype.css'
@@ -18,13 +20,14 @@ const nav = [
   { key: 'updates', label: 'Activity Updates', Icon: Bell },
   { key: 'friends', label: 'Friends', Icon: UsersRound },
 ] as const
-type Section = typeof nav[number]['key']
+type Section = typeof nav[number]['key'] | 'posts'
 const tabs = ['Joined', 'Organized', 'Invited'] as const
 const activityViews = { Joined: 'joined', Organized: 'hosted', Invited: 'invited' }
 const categories = ['All', ...kinds] as const
 const readRoute = () => {
   const [section, id, target] = window.location.hash.replace(/^#\/?/, '').split('/')
-  const page: Section = section === 'mine' || section === 'updates' || section === 'friends' ? section : 'discover'
+  const page: Section = section === 'mine' || section === 'updates' || section === 'friends' || section === 'posts'
+    ? section : 'discover'
   const question = Number(/^question-([1-9]\d*)$/.exec(target ?? '')?.[1])
   return { page, id: /^[a-z0-9]+$/.test(id ?? '') ? id : '',
     question: Number.isSafeInteger(question) ? question : undefined }
@@ -89,6 +92,8 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
   const [regionError, setRegionError] = useState('')
   const [stateId, setStateId] = useState('')
   const [countyId, setCountyId] = useState('')
+  const [homeCounty, setHomeCounty] = useState<CountyPreference | null>(null)
+  const scopeSelected = useRef(false)
   const [tab, setTab] = useState<typeof tabs[number]>('Joined')
   const [friends, setFriends] = useState<FriendRelationship[]>()
   const [friendError, setFriendError] = useState('')
@@ -102,6 +107,7 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
   const [openUpdate, setOpenUpdate] = useState<number>()
   const [form, setForm] = useState<FormDraft>(blankDraft)
   const [editTarget, setEditTarget] = useState<Activity | null>(null)
+  const [sourcePost, setSourcePost] = useState<LocalPost>()
   const [draft, setDraft] = useState<Draft>()
   const [key, setKey] = useState('')
   const [review, setReview] = useState<Review>()
@@ -149,16 +155,23 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
 
   useEffect(() => {
     request<RegionState[]>('regions').then(setRegions, error => setRegionError(message(error)))
+    request<CountyPreference | null>('discover/county').then(preferred => {
+      setHomeCounty(preferred)
+      if (preferred && !scopeSelected.current) {
+        setStateId(preferred.state_id)
+        setCountyId(preferred.county_id)
+      }
+    }, error => setRegionError(message(error)))
   }, [])
 
   useEffect(() => {
-    if (route.page !== 'friends' && !(mode === 'form' && !editTarget)) return
+    if (route.page !== 'friends' && !(mode === 'form' && !editTarget && !sourcePost)) return
     let live = true
     setFriendError('')
     request<FriendRelationship[]>('friends').then(items => { if (live) setFriends(items) },
       error => { if (live) setFriendError(message(error)) })
     return () => { live = false }
-  }, [route.page, mode, editTarget])
+  }, [route.page, mode, editTarget, sourcePost])
 
   const listKey = route.page === 'mine'
     ? 'activities?view=' + activityViews[tab]
@@ -166,7 +179,7 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
       + (stateId ? '&state_id=' + encodeURIComponent(stateId) : '')
       + (countyId ? '&county_id=' + encodeURIComponent(countyId) : '')
   useEffect(() => {
-    if (mode !== 'browse' || (!route.id && (route.page === 'updates' || route.page === 'friends'))) return
+    if (mode !== 'browse' || route.page === 'posts' || (!route.id && (route.page === 'updates' || route.page === 'friends'))) return
     let live = true
     const path = route.id ? 'activities/' + route.id : listKey
     request<Activity | Activity[]>(path).then(data => {
@@ -215,11 +228,25 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
     }
   }
 
-  function startForm(target: Activity | null) {
+  function chooseScope(state: string, county = '') {
+    scopeSelected.current = true
+    setStateId(state)
+    setCountyId(county)
+  }
+
+  function saveHomeCounty() {
+    return action(async () => {
+      setHomeCounty(await request<CountyPreference>('discover/county', 'PUT', { county_id: countyId }))
+      setNotice('Your default county was saved.')
+    })
+  }
+
+  function startForm(target: Activity | null, source?: LocalPost) {
     setEditTarget(target)
+    setSourcePost(source)
     setForm(target ? { title: target.title, kind: target.kind, starts: toLocalInput(target.starts),
       place: target.place, map_url: target.map_url, county_id: target.county_id,
-      capacity: String(target.capacity), note: target.note } : blankDraft)
+      capacity: String(target.capacity), note: target.note } : { ...blankDraft, county_id: source?.county_id ?? null })
     setKey(crypto.randomUUID())
     setVisibility('public')
     setInvitees([])
@@ -265,10 +292,14 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
     return action(async () => {
       const result = await request<Activity>('activities', 'POST', {
         ...data, key, visibility, invitees: visibility === 'invite_only' ? invitees : [],
+        source_post_id: sourcePost?.id,
       })
       setActivity(result)
-      setTab('Organized')
-      move('mine', result.id)
+      if (sourcePost) move('posts', sourcePost.id)
+      else {
+        setTab('Organized')
+        move('mine', result.id)
+      }
       setNotice('Activity published.')
     })
   }
@@ -326,7 +357,7 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
     })
   }
 
-  const active = activity?.id === route.id ? activity : null
+  const active = route.page !== 'posts' && activity?.id === route.id ? activity : null
   const changed = new Set(updates.filter(item => item.kind === 'schedule' && !item.read_at).map(item => item.activity_id))
   const unreadCount = updates.filter(item => !item.read_at).length
   const items = list?.key === listKey ? list.items : undefined
@@ -361,7 +392,7 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
       <Brand />
       <nav className="rs-nav" aria-label="Activity navigation">
         {nav.map(({ key, label, Icon }) => <button type="button" key={key} disabled={busy}
-          aria-current={route.page === key && mode === 'browse' ? 'page' : undefined}
+          aria-current={(route.page === key || (key === 'discover' && route.page === 'posts')) && mode === 'browse' ? 'page' : undefined}
           onClick={() => move(key)}><Icon aria-hidden="true" />{label}
           {key === 'updates' && unreadCount > 0 && <span className="rs-count" aria-label={`${unreadCount} unread`}>{unreadCount}</span>}
         </button>)}
@@ -382,12 +413,14 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
           {regionError && <p className="rs-error" role="alert">{regionError}</p>}
           <ActivityForm form={form} setForm={setForm} activity={editTarget} busy={busy}
             regions={regions} submit={submit} back={() => move(route.page, route.id)}
-            audience={!editTarget && <AudiencePicker visibility={visibility} onVisibility={setVisibility}
+            lockedRegion={sourcePost?.region_name}
+            audience={!editTarget && !sourcePost && <AudiencePicker visibility={visibility} onVisibility={setVisibility}
               invitees={invitees} onInvitees={setInvitees} relationships={friends} error={friendError} />} />
         </>}
         {mode === 'preview' && draft && <>
           <Heading title="Publication preview">Review the time, location and spots members will see.</Heading>
           <ActivityHeader item={draft} organizer={member.name} visibility={visibility} preview />
+          {sourcePost && <p className="rs-invitation-preview">Public activity linked to your local post</p>}
           {visibility === 'invite_only' && <p className="rs-invitation-preview">Invitees · {invitees.map(id => friends?.find(friend => friend.username === id)?.name ?? id).join(', ')}</p>}
           <div className="rs-detail-grid">
             <Facts item={draft} availability={`${draft.capacity} participant spots`} region={regionName(regions, draft.county_id)} />
@@ -411,7 +444,7 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
             </div>
           </section>
         </>}
-        {mode === 'browse' && route.id && !active && !error && <p role="status">Loading activity…</p>}
+        {mode === 'browse' && route.page !== 'posts' && route.id && !active && !error && <p role="status">Loading activity…</p>}
         {mode === 'browse' && active && <>
           <Button style="rs-back" onClick={() => move(route.page)}>← Back to {backLabel}</Button>
           <ActivityHeader item={active} organizer={active.organizer} visibility={active.visibility} />
@@ -460,21 +493,36 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
           </section>}
           {host && <PrivateLedger key={`ledger-${active.id}`} activityId={active.id} />}
         </>}
-        {mode === 'browse' && !route.id && route.page === 'discover' && <>
-          <Heading title="Discover">Browse upcoming community activities</Heading>
-          {spotlight && <Hero item={spotlight} member={member} open={() => move('discover', spotlight.id)} />}
-          <div className="rs-section-title"><h2>Upcoming activities</h2><small>Sorted by start time</small></div>
-          <Filter group="Category" choices={categories} value={category} onSelect={setCategory}
-            label={choice => choice === 'All' ? choice : kindLabels[choice]} />
+        {mode === 'browse' && !route.id && (route.page === 'discover' || route.page === 'posts') && <>
+          <Heading title="Discover" />
+          <Filter group="Discover sections" choices={['Activities', 'Local Posts'] as const}
+            value={route.page === 'posts' ? 'Local Posts' : 'Activities'}
+            onSelect={section => move(section === 'Local Posts' ? 'posts' : 'discover')} />
           <div className="rs-region-filter" role="group" aria-label="Activity region">
             <RegionPicker filter states={regions} stateId={stateId} countyId={countyId}
-              onState={id => { setStateId(id); setCountyId('') }} onCounty={setCountyId} />
+              onState={id => chooseScope(id)} onCounty={id => chooseScope(stateId, id)} />
+          </div>
+          <div className="rs-actions rs-region-actions">
+            {countyId && <Button onClick={() => chooseScope(stateId)}>Expand Area</Button>}
+            {countyId && countyId !== homeCounty?.county_id &&
+              <Button disabled={busy} onClick={() => void saveHomeCounty()}>Use as my county</Button>}
+            {homeCounty && homeCounty.county_id !== countyId &&
+              <Button onClick={() => chooseScope(homeCounty.state_id, homeCounty.county_id)}>Go to my county</Button>}
           </div>
           {regionError && <p className="rs-error" role="alert">{regionError}</p>}
-          {items ? <Cards items={spotlight ? items.slice(1) : items} member={member} changed={changed}
-            open={id => move('discover', id)} empty={spotlight ? 'No other upcoming activities.' : 'No upcoming activities in this category.'} />
-            : !error && <p role="status">Loading activity…</p>}
+          {route.page === 'posts' ? <LocalPosts states={regions} state={stateId} county={countyId} open={id => move('posts', id)} /> : <>
+            {spotlight && <Hero item={spotlight} member={member} open={() => move('discover', spotlight.id)} />}
+            <div className="rs-section-title"><h2>Upcoming activities</h2><small>Sorted by start time</small></div>
+            <Filter group="Category" choices={categories} value={category} onSelect={setCategory}
+              label={choice => choice === 'All' ? choice : kindLabels[choice]} />
+            {items ? <Cards items={spotlight ? items.slice(1) : items} member={member} changed={changed}
+              open={id => move('discover', id)} empty={spotlight ? 'No other upcoming activities.' : 'No upcoming activities in this category.'} />
+              : !error && <p role="status">Loading activity…</p>}
+          </>}
         </>}
+        {mode === 'browse' && route.page === 'posts' && route.id && <LocalPostDetail key={route.id}
+          id={route.id} back={() => move('posts')} createActivity={post => startForm(null, post)}
+          viewActivity={id => move('discover', id)} />}
         {mode === 'browse' && !route.id && route.page === 'mine' && <>
           <Heading title="My Activities">View your registrations and activities you organize</Heading>
           <Filter group="My Activities tabs" choices={tabs} value={tab} onSelect={setTab} />

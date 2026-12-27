@@ -550,6 +550,122 @@ def test_an_invitee_can_decline_without_using_a_spot(clients):
     assert updates(guest) == []
 
 
+def test_local_posts_use_county_and_state_scopes_and_require_community_sign_in(clients):
+    host, guest, _ = clients
+    text = "  周末有人想打羽毛球吗？\nBring a racket.  "
+    queens = host.post("/api/local-posts", json={"county_id": "us-ny-queens", "body": text})
+    assert queens.status_code == 201
+    post = queens.json()
+    nassau = host.post("/api/local-posts", json={"county_id": "us-ny-nassau", "body": "Nassau walk."}).json()
+    path = f"/api/local-posts/{post['id']}"
+    assert post["body"] == text and post["replies"] == []
+    assert post["activity_id"] is None
+    assert guest.get("/api/local-posts").json() == []
+    assert guest.get("/api/discover/county").json() is None
+    rejected = guest.put("/api/discover/county", json={"county_id": "unsupported"})
+    assert rejected.status_code == 422
+    pref = guest.put("/api/discover/county", json={"county_id": "us-ny-queens"})
+    assert pref.json() == {"county_id": "us-ny-queens", "state_id": "us-ny"}
+    assert guest.get("/api/discover/county").json() == pref.json()
+    assert [item["id"] for item in guest.get("/api/local-posts").json()] == [post["id"]]
+    assert [item["id"] for item in guest.get("/api/local-posts?county_id=us-ny-nassau").json()] == [nassau["id"]]
+    assert {item["id"] for item in guest.get("/api/local-posts?state_id=us-ny").json()} == {post["id"], nassau["id"]}
+    assert guest.get("/api/local-posts?state_id=wrong&county_id=us-ny-queens").status_code == 422
+    assert guest.get(path).json()["body"] == text
+
+    signed_out = TestClient(app)
+    assert signed_out.get(path).status_code == 401
+    assert signed_out.post(path + "/replies", json={"body": "Interested."}).status_code == 401
+    assert signed_out.post("/api/local-posts", json={"body": "Hello", "county_id": "us-ny-queens"}).status_code == 401
+    assert guest.post(path + "/replies", json={"body": "  \n "}).status_code == 422
+    reply = guest.post(path + "/replies", json={"body": "Count me in."})
+    assert reply.status_code == 201
+    assert reply.json()["replies"][0]["body"] == "Count me in."
+    assert guest.get("/api/activities?view=joined").json() == []
+    assert guest.get("/api/updates").json() == []
+
+
+def test_post_author_can_publish_one_public_activity_and_withdraw_the_post_without_losing_it(clients):
+    host, guest, other = clients
+    post = host.post("/api/local-posts", json={"county_id": "us-ny-queens", "body": "Weekend badminton?"}).json()
+    path = f"/api/local-posts/{post['id']}"
+    reply = guest.post(path + "/replies", json={"body": "Yes, I am interested."}).json()["replies"][0]
+    payload = {**draft(), "title": "Queens weekend badminton", "source_post_id": post["id"], "key": str(uuid4())}
+    assert guest.post("/api/activities", json=payload).status_code == 403
+    assert guest.delete(path).status_code == 403
+    assert host.delete(f"{path}/replies/{reply['id']}").status_code == 403
+    assert host.post("/api/activities", json={**payload, "visibility": "invite_only"}).status_code == 422
+    assert host.post("/api/activities", json={**payload, "county_id": "us-ny-kings"}).status_code == 422
+    accept_friend(host, guest, "zhou")
+    _, private_path, private_key = publish(host, title="Unrelated private activity", visibility="invite_only",
+                                          invitees=["zhou"])
+    assert host.post("/api/activities", json={**payload, "key": private_key}).status_code == 409
+    assert other.get(private_path).status_code == 404
+    assert other.get(path).json()["activity_id"] is None
+
+    response = host.post("/api/activities", json=payload)
+    assert response.status_code == 201
+    activity = response.json()
+    assert activity["visibility"] == "public" and activity["county_id"] == "us-ny-queens"
+    assert host.post("/api/activities", json=payload).json()["id"] == activity["id"]
+    assert host.post("/api/activities", json={**payload, "key": str(uuid4())}).status_code == 409
+    assert guest.get(path).json()["activity_id"] == activity["id"]
+    assert other.get(path).json()["activity_id"] == activity["id"]
+    activity_path = f"/api/activities/{activity['id']}"
+    assert guest.get(activity_path).json()["registration"] is None
+    assert guest.put(activity_path + "/registration").json()["registration"] == "joined"
+
+    withdrawn = host.delete(path).json()
+    assert withdrawn["withdrawn"] and withdrawn["body"] is None
+    assert withdrawn["activity_id"] == activity["id"]
+    assert withdrawn["replies"][0]["body"] == "Yes, I am interested."
+    assert guest.post(path + "/replies", json={"body": "Another reply."}).status_code == 409
+    assert guest.get(activity_path).json()["registration"] == "joined"
+    assert host.post("/api/activities", json=payload).json()["id"] == activity["id"]
+    assert guest.get("/api/activities?view=joined").json()[0]["id"] == activity["id"]
+    assert other.get(private_path + "/coordination").status_code == 404
+
+
+def test_local_post_and_reply_withdrawal_use_the_two_minute_deadline(clients, isolated_database):
+    host, guest, _ = clients
+    post = host.post("/api/local-posts", json={"county_id": "us-ny-kings", "body": "Walk this week?"}).json()
+    path = f"/api/local-posts/{post['id']}"
+    reply = guest.post(path + "/replies", json={"body": "Near the park?"}).json()["replies"][0]
+    guest.post(path + "/replies", json={"body": "We can meet at the gate."})
+    assert host.get(path).json()["replies"][0]["withdraw_until"] is None
+    with psycopg.connect(isolated_database) as db:
+        db.execute("UPDATE local_posts SET created_at = clock_timestamp() - interval '120 seconds' WHERE id = %s",
+                   (post["id"],))
+        db.execute("UPDATE local_post_replies SET created_at = clock_timestamp() - interval '120 seconds' WHERE id = %s",
+                   (reply["id"],))
+    assert host.delete(path).status_code == 409
+    assert guest.delete(f"{path}/replies/{reply['id']}").status_code == 409
+    recent = guest.get(path).json()["replies"][-1]
+    withdrawn = guest.delete(f"{path}/replies/{recent['id']}").json()["replies"]
+    assert withdrawn[-1]["withdrawn"] and withdrawn[-1]["body"] is None
+    assert withdrawn[0]["body"] == "Near the park?"
+    assert host.get(path).json()["body"] == "Walk this week?"
+
+
+def test_simultaneous_publications_for_one_local_post_do_not_duplicate_activities(clients, isolated_database):
+    host, _, _ = clients
+    post = host.post("/api/local-posts", json={"county_id": "us-ny-queens", "body": "Try badminton?"}).json()
+    gate = Barrier(2)
+
+    def submit():
+        gate.wait(timeout=5)
+        return host.post("/api/activities", json={**draft(), "source_post_id": post["id"], "key": str(uuid4())})
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        jobs = [pool.submit(submit) for _ in range(2)]
+        responses = [job.result(timeout=10) for job in jobs]
+    assert sorted(response.status_code for response in responses) == [201, 409]
+    with psycopg.connect(isolated_database) as db:
+        assert db.execute("SELECT count(*) FROM activities").fetchone()[0] == 1
+    [activity] = host.get("/api/activities?view=hosted").json()
+    assert host.get(f"/api/local-posts/{post['id']}").json()["activity_id"] == activity["id"]
+
+
 def test_signup_rechecks_an_invitation_declined_while_waiting(clients, isolated_database):
     host, guest, _ = clients
     accept_friend(host, guest, "zhou")

@@ -1,9 +1,9 @@
 import { Pin } from 'lucide-react'
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
-import { message, request, type Activity, type Coordination, type Post } from './api'
+import { message, request, type Activity, type Coordination, type DiscussionText } from './api'
 import { Button, time } from './views'
 
-function ContentEditor({ label, initial = '', limit = 1200, submitLabel, busy, save, close }: {
+export function ContentEditor({ label, initial = '', limit = 1200, submitLabel, busy, save, close }: {
   label: string; initial?: string; limit?: number; submitLabel: string; busy: boolean
   save: (body: string) => Promise<boolean>; close?: () => void
 }) {
@@ -36,7 +36,7 @@ function ContentEditor({ label, initial = '', limit = 1200, submitLabel, busy, s
   </form>
 }
 
-function PostHeader({ post }: { post: Post }) {
+export function PostHeader({ post }: { post: DiscussionText & { organizer?: boolean } }) {
   return <header className="rs-post-meta">
     <strong dir="auto">{post.author}</strong>
     {post.organizer && <span className="rs-chip" data-tone="open">Organizer</span>}
@@ -44,7 +44,18 @@ function PostHeader({ post }: { post: Post }) {
   </header>
 }
 
-const canWithdraw = (post: Post) => !!post.withdraw_until && Date.parse(post.withdraw_until) > Date.now()
+export const canWithdraw = (post: DiscussionText) => !!post.withdraw_until && Date.parse(post.withdraw_until) > Date.now()
+
+export function useWithdrawalClock(posts: DiscussionText[]) {
+  const [, tick] = useState(0)
+  const deadlines = posts.flatMap(post => canWithdraw(post) ? [Date.parse(post.withdraw_until!)] : [])
+  const nextDeadline = Math.min(...deadlines)
+  useEffect(() => {
+    if (!Number.isFinite(nextDeadline)) return
+    const timer = window.setTimeout(() => tick(value => value + 1), Math.max(1, nextDeadline - Date.now() + 1))
+    return () => window.clearTimeout(timer)
+  }, [nextDeadline])
+}
 
 export function CoordinationPanels({ activity, host, questionId }: {
   activity: Activity; host: boolean; questionId?: number
@@ -57,7 +68,6 @@ export function CoordinationPanels({ activity, host, questionId }: {
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [refresh, setRefresh] = useState(0)
-  const [expiryTick, setExpiryTick] = useState(0)
   const version = useRef(0)
   const pending = useRef(false)
   const target = useRef<HTMLElement>(null)
@@ -81,14 +91,7 @@ export function CoordinationPanels({ activity, host, questionId }: {
     return () => { live = false; window.removeEventListener('focus', load) }
   }, [path, refresh])
 
-  useEffect(() => {
-    if (!board) return
-    const posts = board.questions.flatMap(question => [question, ...question.replies])
-    const deadlines = posts.filter(canWithdraw).map(post => Date.parse(post.withdraw_until!))
-    if (!deadlines.length) return
-    const timer = window.setTimeout(() => setExpiryTick(value => value + 1), Math.min(...deadlines) - Date.now())
-    return () => window.clearTimeout(timer)
-  }, [board, expiryTick])
+  useWithdrawalClock(board?.questions.flatMap(question => [question, ...question.replies]) ?? [])
 
   useEffect(() => {
     if (questionId === undefined) focusedQuestion.current = undefined
