@@ -1,5 +1,6 @@
-import type { FormEvent, ReactNode } from 'react'
-import { isApprovedMapUrl, kindLabels, kinds, type Activity, type Change, type Draft, type Member } from './api'
+import { useState, type FormEvent, type ReactNode } from 'react'
+import { isApprovedMapUrl, kindLabels, kinds, type Activity, type Change, type Draft, type Member, type RegionState } from './api'
+import { RegionPicker } from './regions'
 
 const dateLabel = new Intl.DateTimeFormat('en-US', {
   year: 'numeric', month: 'numeric', day: 'numeric', weekday: 'short',
@@ -8,7 +9,7 @@ const dateLabel = new Intl.DateTimeFormat('en-US', {
 export const time = (value: string) => dateLabel.format(new Date(value))
 export const isClosed = (item: Activity) => item.cancelled || item.started || Date.parse(item.starts) <= Date.now()
 export const spots = (item: Activity) => item.capacity - item.active_count
-export const labels = { starts: 'Start time', place: 'Meeting location', map_url: 'Meeting map link' }
+export const labels = { starts: 'Start time', place: 'Meeting location', map_url: 'Meeting map link', region: 'Region' }
 
 export function Button({ children, onClick, style = '', disabled = false, type = 'button' }: {
   children: ReactNode; onClick?: () => void; style?: string; disabled?: boolean; type?: 'button' | 'submit'
@@ -52,6 +53,7 @@ export function Cards({ items, member, open, changed, empty }: {
       <span className="rs-card-text">
         <span className="rs-card-title">{item.title}</span>
         <span className="rs-card-meta">{time(item.starts)} · {item.place}</span>
+        {item.region_name && <span className="rs-card-meta">{item.region_name}</span>}
         <span className="rs-badges"><Chip item={item} member={member} />
           {!isClosed(item) && <span className="rs-card-meta">{spots(item)} spots left</span>}
           {item.registration === 'withdrawn' && <span className="rs-card-meta">Previously cancelled</span>}
@@ -82,12 +84,13 @@ export function ActivityHeader({ item, organizer, preview = false }: {
   </div>
 }
 
-export function Facts({ item, availability }: { item: Draft; availability: string }) {
+export function Facts({ item, availability, region }: { item: Draft; availability: string; region?: string | null }) {
   return <section className="rs-panel" aria-label="Activity time, location and capacity"><dl className="rs-info">
     <div><dt>Time</dt><dd>{time(item.starts)}</dd></div>
     <div><dt>Location</dt><dd>{item.place}
       {item.map_url && <a className="rs-map-link" href={item.map_url} target="_blank" rel="noopener noreferrer">Open map</a>}
     </dd></div>
+    {region && <div><dt>Region</dt><dd>{region}</dd></div>}
     <div><dt>Spots</dt><dd>{availability}</dd></div>
   </dl></section>
 }
@@ -99,8 +102,8 @@ export function Description({ note }: { note: string }) {
 export function Changes({ changes }: { changes: Change[] }) {
   return <dl className="rs-change-list">{changes.map(({ field, before, after }) => <div key={field}>
     <dt>{labels[field]}</dt><dd>
-      <div><small>Previous</small><span>{field === 'starts' ? time(before) : before ?? 'No map link'}</span></div>
-      <div><small>New</small><strong>{field === 'starts' ? time(after) : after ?? 'No map link'}</strong></div>
+      <div><small>Previous</small><span>{field === 'starts' ? time(before) : before ?? (field === 'region' ? 'No region' : 'No map link')}</span></div>
+      <div><small>New</small><strong>{field === 'starts' ? time(after) : after ?? (field === 'region' ? 'No region' : 'No map link')}</strong></div>
     </dd>
   </div>)}</dl>
 }
@@ -110,13 +113,15 @@ export const toLocalInput = (value: string) => {
   const date = new Date(value)
   return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16)
 }
-export const blankDraft: FormDraft = { title: '', kind: '运动', starts: '', place: '', map_url: null, capacity: '', note: '' }
+export const blankDraft: FormDraft = { title: '', kind: '运动', starts: '', place: '', map_url: null, county_id: null, capacity: '', note: '' }
 
-export function ActivityForm({ form, setForm, activity, busy, submit, back }: {
+export function ActivityForm({ form, setForm, activity, busy, submit, back, regions }: {
   form: FormDraft; setForm: (draft: FormDraft) => void; activity: Activity | null;
-  busy: boolean; submit: (draft: Draft) => void; back: () => void
+  busy: boolean; submit: (draft: Draft) => void; back: () => void; regions: RegionState[]
 }) {
   const locked = !!activity?.active_count
+  const [stateId, setStateId] = useState(activity?.state_id ?? regions.find(state =>
+    state.counties.some(county => county.id === form.county_id))?.id ?? '')
   const set = <K extends keyof FormDraft>(key: K, value: FormDraft[K]) => setForm({ ...form, [key]: value })
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -160,6 +165,9 @@ export function ActivityForm({ form, setForm, activity, busy, submit, back }: {
         <input name="place" required maxLength={100} placeholder="e.g., North Sports Hall, Court 2"
           value={form.place} onChange={e => set('place', e.target.value)} />
       </label>
+      <RegionPicker states={regions} stateId={stateId} countyId={form.county_id ?? ''}
+        onState={id => { setStateId(id); set('county_id', null) }}
+        onCounty={id => set('county_id', id || null)} required={!activity || !!stateId} />
       <label className="rs-field">Participant spots
         <input type="number" name="capacity" required readOnly={locked} min={1} max={99} step={1}
           value={form.capacity} onChange={e => set('capacity', e.target.value)} />

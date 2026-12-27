@@ -51,7 +51,7 @@ def clients(isolated_database):
 def draft(**changes):
     starts = (datetime.now(timezone.utc) + timedelta(days=4)).replace(second=0, microsecond=0)
     return {"title": "Community hike", "kind": "户外", "starts": starts.isoformat(), "place": "Riverside Park",
-            "capacity": 2, "note": "Bring water.", **changes}
+            "capacity": 2, "note": "Bring water.", "county_id": "us-ny-queens", **changes}
 
 
 def publish(host, **changes):
@@ -323,7 +323,7 @@ def test_upgrade_preserves_legacy_activities_registrations_and_updates(isolated_
     with psycopg.connect(isolated_database) as db:
         initialize(db)
         initialize(db)
-        assert db.execute("SELECT * FROM activities").fetchone() == (*existing_activity, None)
+        assert db.execute("SELECT * FROM activities").fetchone() == (*existing_activity, None, None)
         assert db.execute("SELECT * FROM registrations").fetchone() == existing_signup
         assert db.execute("SELECT id, revision, changes, reply_id FROM activity_updates ORDER BY id").fetchall() == existing_updates
         assert db.execute("SELECT * FROM update_recipients ORDER BY member_id").fetchall() == existing_receipts
@@ -332,6 +332,9 @@ def test_upgrade_preserves_legacy_activities_registrations_and_updates(isolated_
     assert legacy_session.json()["name"] == "小周"
     path = "/api/activities/legacy"
     assert guest.get(path).json()["registration"] == "joined"
+    assert guest.get(path).json()["county_id"] is None
+    assert [activity["id"] for activity in guest.get("/api/activities").json()] == ["legacy"]
+    assert guest.get("/api/activities?state_id=us-ny").json() == []
     assert guest.get(path).json()["note"] == "  自带球拍  "
     [old_question] = guest.get(path + "/coordination").json()["questions"]
     assert old_question["body"] == "Old question" and not old_question["withdrawn"]

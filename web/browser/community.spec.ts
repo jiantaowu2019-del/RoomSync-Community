@@ -77,6 +77,8 @@ test('two members publish, join, reschedule, read and cancel against the local A
   const title = 'Neighborhood Coffee Morning'
   await host.getByLabel('Activity title').fill(title)
   await host.getByLabel('Category').selectOption({ label: 'Food' })
+  await host.getByRole('combobox', { name: 'State', exact: true }).selectOption('us-ny')
+  await host.getByRole('combobox', { name: 'County', exact: true }).selectOption('us-ny-queens')
   const hosted = (await (await host.request.get('/api/activities?view=hosted')).json()) as { starts: string; id: string }[]
   const lunch = hosted.find(activity => activity.id === 'lunch')!
   const newTime = await host.evaluate(starts => {
@@ -285,6 +287,7 @@ test('shared activities return after sign-in and keep attendance and Ledger acti
     const starts = new Date(Date.now() + 9 * 86400000).toISOString()
     const create = await host.request.post('/api/activities', { data: {
       title, place, starts, kind: '运动', note: 'Bring indoor shoes.', capacity: 3, key: crypto.randomUUID(),
+      county_id: 'us-ny-queens',
     } })
     expect(create.status()).toBe(201)
     const { id } = await create.json() as { id: string }

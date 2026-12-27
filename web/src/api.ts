@@ -4,12 +4,14 @@ export const kindLabels: Record<Kind, string> = {
   '运动': 'Sports', '桌游': 'Board games', '户外': 'Outdoors', '聚餐': 'Food', '其他': 'Other',
 }
 export type Member = { id: string; name: string }
+export type RegionState = { id: string; name: string; counties: { id: string; name: string }[] }
 export type Draft = {
   title: string
   kind: Kind
   starts: string
   place: string
   map_url: string | null
+  county_id: string | null
   capacity: number
   note: string
 }
@@ -23,10 +25,12 @@ export type Activity = Draft & {
   active_count: number
   registration: 'joined' | 'withdrawn' | null
   last_cancelled_at: string | null
+  state_id: string | null
+  region_name: string | null
   roster?: { name: string }[]
 }
 export type Change = { field: 'starts' | 'place'; before: string; after: string }
-  | { field: 'map_url'; before: string | null; after: string | null }
+  | { field: 'map_url' | 'region'; before: string | null; after: string | null }
 export type Update = {
   id: number; activity_id: string; title: string; changes: Change[]; read_at: string | null
 } & ({ kind: 'schedule'; question_id: null } | { kind: 'reply'; question_id: number; reply_withdrawn: boolean })

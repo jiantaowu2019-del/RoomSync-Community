@@ -2,9 +2,10 @@ import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Bell, CalendarDays, Compass } from 'lucide-react'
 import { ApiError, kindLabels, kinds, message, request, type Activity, type Draft, type EditResult,
-  type Member, type Review, type Update } from './api'
+  type Member, type RegionState, type Review, type Update } from './api'
 import { CoordinationPanels } from './coordination'
 import { PrivateLedger, ShareActivity } from './attendance'
+import { RegionPicker, regionName } from './regions'
 import { ActivityForm, ActivityHeader, blankDraft, Button, Cards, Changes, Chip, Description, Facts, Filter,
   Heading, Hero, isClosed, labels, spots, time, toLocalInput, type FormDraft } from './views'
 import './prototype.css'
@@ -81,6 +82,10 @@ function App() {
 function Community({ member, onLogout }: { member: Member; onLogout: () => void }) {
   const [route, setRoute] = useState(readRoute)
   const [category, setCategory] = useState<typeof categories[number]>('All')
+  const [regions, setRegions] = useState<RegionState[]>([])
+  const [regionError, setRegionError] = useState('')
+  const [stateId, setStateId] = useState('')
+  const [countyId, setCountyId] = useState('')
   const [tab, setTab] = useState<typeof tabs[number]>('Joined')
   const [mode, setMode] = useState<'browse' | 'form' | 'preview' | 'review'>('browse')
   const [activity, setActivity] = useState<Activity | null>(null)
@@ -135,9 +140,15 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
     return () => window.removeEventListener('hashchange', back)
   }, [])
 
+  useEffect(() => {
+    request<RegionState[]>('regions').then(setRegions, error => setRegionError(message(error)))
+  }, [])
+
   const listKey = route.page === 'mine'
     ? 'activities?view=' + (tab === 'Organized' ? 'hosted' : 'joined')
     : 'activities?view=discover' + (category === 'All' ? '' : '&kind=' + encodeURIComponent(category))
+      + (stateId ? '&state_id=' + encodeURIComponent(stateId) : '')
+      + (countyId ? '&county_id=' + encodeURIComponent(countyId) : '')
   useEffect(() => {
     if (mode !== 'browse' || (!route.id && route.page === 'updates')) return
     let live = true
@@ -191,7 +202,8 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
   function startForm(target: Activity | null) {
     setEditTarget(target)
     setForm(target ? { title: target.title, kind: target.kind, starts: toLocalInput(target.starts),
-      place: target.place, map_url: target.map_url, capacity: String(target.capacity), note: target.note } : blankDraft)
+      place: target.place, map_url: target.map_url, county_id: target.county_id,
+      capacity: String(target.capacity), note: target.note } : blankDraft)
     setKey(crypto.randomUUID())
     setError('')
     setNotice('')
@@ -287,7 +299,7 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
   const items = list?.key === listKey ? list.items : undefined
   const upcoming = items?.filter(item => !isClosed(item) && item.registration !== 'withdrawn')
   const historyItems = items?.filter(item => isClosed(item) || item.registration === 'withdrawn').reverse()
-  const spotlight = route.page === 'discover' && category === 'All' && items?.[0]?.id === 'badminton' ? items[0] : undefined
+  const spotlight = route.page === 'discover' && category === 'All' && !stateId && items?.[0]?.id === 'badminton' ? items[0] : undefined
   const backLabel = nav.find(entry => entry.key === route.page)?.label ?? 'Discover'
   const latest = active && updates.find(update => update.kind === 'schedule' && update.activity_id === active.id)
   const host = active?.organizer_id === member.id
@@ -332,13 +344,16 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
           {!route.id && mode === 'browse' && <Button disabled={busy} onClick={() => move(route.page)}>Try again</Button>}
         </div>}
 
-        {mode === 'form' && <ActivityForm form={form} setForm={setForm} activity={editTarget} busy={busy}
-          submit={submit} back={() => move(route.page, route.id)} />}
+        {mode === 'form' && <>
+          {regionError && <p className="rs-error" role="alert">{regionError}</p>}
+          <ActivityForm form={form} setForm={setForm} activity={editTarget} busy={busy}
+            regions={regions} submit={submit} back={() => move(route.page, route.id)} />
+        </>}
         {mode === 'preview' && draft && <>
           <Heading title="Publication preview">Review the time, location and spots members will see.</Heading>
           <ActivityHeader item={draft} organizer={member.name} preview />
           <div className="rs-detail-grid">
-            <Facts item={draft} availability={`${draft.capacity} participant spots`} />
+            <Facts item={draft} availability={`${draft.capacity} participant spots`} region={regionName(regions, draft.county_id)} />
             <section className="rs-panel rs-join" aria-label="Publication actions">
               <Button style="rs-primary" disabled={busy} onClick={() => void publish(draft)}>Publish</Button>
               <Button disabled={busy} onClick={revise}>Back to editing</Button>
@@ -364,7 +379,8 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
           <Button style="rs-back" onClick={() => move(route.page)}>← Back to {backLabel}</Button>
           <ActivityHeader item={active} organizer={active.organizer} />
           <div className="rs-detail-grid">
-            <Facts item={active} availability={`${active.active_count} registered${isClosed(active) ? '' : ` · ${spots(active)} spots left`}`} />
+            <Facts item={active} region={active.region_name}
+              availability={`${active.active_count} registered${isClosed(active) ? '' : ` · ${spots(active)} spots left`}`} />
             <section className="rs-panel rs-join" aria-label="Activity actions">
               <div><Chip item={active} member={member} /></div>
               {active.cancelled ? <p>{host ? 'You cancelled this activity.' : 'The organizer cancelled this activity.'}</p>
@@ -410,6 +426,11 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
           <div className="rs-section-title"><h2>Upcoming activities</h2><small>Sorted by start time</small></div>
           <Filter group="Category" choices={categories} value={category} onSelect={setCategory}
             label={choice => choice === 'All' ? choice : kindLabels[choice]} />
+          <div className="rs-region-filter" role="group" aria-label="Activity region">
+            <RegionPicker filter states={regions} stateId={stateId} countyId={countyId}
+              onState={id => { setStateId(id); setCountyId('') }} onCounty={setCountyId} />
+          </div>
+          {regionError && <p className="rs-error" role="alert">{regionError}</p>}
           {items ? <Cards items={spotlight ? items.slice(1) : items} member={member} changed={changed}
             open={id => move('discover', id)} empty={spotlight ? 'No other upcoming activities.' : 'No upcoming activities in this category.'} />
             : !error && <p role="status">Loading activity…</p>}

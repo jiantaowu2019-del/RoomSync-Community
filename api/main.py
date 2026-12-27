@@ -35,6 +35,7 @@ class Draft(BaseModel):
     starts: AwareDatetime
     place: str = Field(min_length=1, max_length=100)
     map_url: str | None = Field(default=None, max_length=2048)
+    county_id: str | None = Field(default=None, max_length=80)
     capacity: int = Field(strict=True, ge=1, le=99)
     note: str = Field(max_length=600)
 
@@ -57,6 +58,7 @@ class Draft(BaseModel):
 
 class Publication(Draft):
     key: UUID
+    county_id: str = Field(min_length=1, max_length=80)
 
 
 class Edit(Draft):
@@ -144,12 +146,36 @@ def logout(request: Request, response: Response, db: Database):
     return {"ok": True}
 
 
+def county_region(db, county_id):
+    if county_id is None:
+        return None
+    county = db.execute("""
+        SELECT c.state_id, c.name || ', ' || s.name AS name
+        FROM counties c JOIN states s ON s.id = c.state_id WHERE c.id = %s
+    """, (county_id,)).fetchone()
+    if county is None:
+        fail(422, "Choose a supported county.")
+    return county
+
+
+@app.get("/api/regions")
+def regions(db: Database, member: Member):
+    return db.execute("""
+        SELECT s.id, s.name, (SELECT jsonb_agg(jsonb_build_object('id', c.id, 'name', c.name) ORDER BY c.name)
+                              FROM counties c WHERE c.state_id = s.id) AS counties
+        FROM states s ORDER BY s.name
+    """).fetchall()
+
+
 ACTIVITIES = """
     SELECT a.id, a.title, a.kind, a.starts, a.place, a.map_url, a.capacity, a.note, a.organizer_id,
            a.revision, a.cancelled_at IS NOT NULL AS cancelled,
            a.starts <= statement_timestamp() AS started, m.name AS organizer,
-           seat_count.active_count, mine.registration, mine.last_cancelled_at
+           seat_count.active_count, mine.registration, mine.last_cancelled_at,
+           a.county_id, c.state_id, c.name || ', ' || s.name AS region_name
     FROM activities a JOIN members m ON m.id = a.organizer_id
+    LEFT JOIN counties c ON c.id = a.county_id
+    LEFT JOIN states s ON s.id = c.state_id
     CROSS JOIN LATERAL (
         SELECT count(*)::int AS active_count FROM registrations r
         WHERE r.activity_id = a.id AND r.cancelled_at IS NULL
@@ -178,7 +204,8 @@ def activity_view(db, member_id, activity_id):
 @app.get("/api/activities")
 def list_activities(db: Database, member: Member,
                     view: Literal["discover", "joined", "hosted"] = "discover",
-                    kind: Literal["运动", "桌游", "户外", "聚餐", "其他"] | None = None):
+                    kind: Literal["运动", "桌游", "户外", "聚餐", "其他"] | None = None,
+                    state_id: str | None = None, county_id: str | None = None):
     conditions = {
         "discover": "a.cancelled_at IS NULL AND a.starts > statement_timestamp()",
         "joined": "mine.registration IS NOT NULL",
@@ -191,6 +218,17 @@ def list_activities(db: Database, member: Member,
     if kind:
         query += " AND a.kind = %s"
         args.append(kind)
+    if county_id is not None:
+        county = county_region(db, county_id)
+        if state_id is not None and county["state_id"] != state_id:
+            fail(422, "Choose a county in the selected state.")
+        query += " AND a.county_id = %s"
+        args.append(county_id)
+    elif state_id is not None:
+        if db.execute("SELECT 1 FROM states WHERE id = %s", (state_id,)).fetchone() is None:
+            fail(422, "Choose a supported state.")
+        query += " AND c.state_id = %s"
+        args.append(state_id)
     return db.execute(query + " ORDER BY a.starts, a.id", args).fetchall()
 
 
@@ -211,12 +249,13 @@ def publish(body: Publication, db: Database, member: Member):
     existing = db.execute("SELECT id, organizer_id FROM activities WHERE publish_key = %s", (body.key,)).fetchone()
     if existing is None:
         future(body.starts)
+        county_region(db, body.county_id)
         existing = db.execute("""
-            INSERT INTO activities (id, organizer_id, title, kind, starts, place, map_url, capacity, note, publish_key)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            INSERT INTO activities (id, organizer_id, title, kind, starts, place, map_url, capacity, note, publish_key, county_id)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             ON CONFLICT (publish_key) DO NOTHING RETURNING id, organizer_id
         """, (uuid4().hex, member["id"], body.title, body.kind, body.starts, body.place, body.map_url, body.capacity,
-              body.note, body.key)).fetchone()
+              body.note, body.key, body.county_id)).fetchone()
         if existing is None:
             existing = db.execute("SELECT id, organizer_id FROM activities WHERE publish_key = %s",
                                   (body.key,)).fetchone()
@@ -308,13 +347,19 @@ def edit(activity_id: str, body: Edit, db: Database, member: Member):
     map_url = body.map_url if "map_url" in body.model_fields_set else activity["map_url"]
     if map_url != activity["map_url"]:
         changes.append({"field": "map_url", "before": activity["map_url"], "after": map_url})
+    county_id = body.county_id if "county_id" in body.model_fields_set else activity["county_id"]
+    if county_id != activity["county_id"]:
+        old_region = county_region(db, activity["county_id"])
+        new_region = county_region(db, county_id)
+        changes.append({"field": "region", "before": old_region["name"] if old_region else None,
+                        "after": new_region["name"] if new_region else None})
     if changes and active and not body.confirm:
         return {"review": {"changes": changes, "count": len(active)}}
 
     db.execute("""
         UPDATE activities SET title = %s, kind = %s, starts = %s, place = %s, map_url = %s, capacity = %s,
-                              note = %s, revision = revision + 1 WHERE id = %s
-    """, (body.title, body.kind, body.starts, body.place, map_url, body.capacity, body.note, activity_id))
+                              note = %s, county_id = %s, revision = revision + 1 WHERE id = %s
+    """, (body.title, body.kind, body.starts, body.place, map_url, body.capacity, body.note, county_id, activity_id))
     if changes and active:
         update = db.execute("""
             INSERT INTO activity_updates (activity_id, revision, title, changes)
