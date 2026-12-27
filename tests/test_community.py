@@ -12,8 +12,8 @@ from fastapi.testclient import TestClient
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
-from api.main import DEMO_PASSWORDS, SESSION, app, digest
-from api.setup import DEFAULT_DSN, initialize
+from api.main import SESSION, app, digest
+from api.setup import DEFAULT_DSN, DEMO_PASSWORDS, initialize, seed_demo_members
 
 
 @pytest.fixture
@@ -40,6 +40,7 @@ def clients(isolated_database):
     third = TestClient(app)
     with psycopg.connect(isolated_database) as db:
         initialize(db)
+        seed_demo_members(db)
     assert host.post("/api/session", json={"account": "casey", "password": DEMO_PASSWORDS["casey"]}).status_code == 200
     assert zhou.post("/api/session", json={"account": "zhou", "password": DEMO_PASSWORDS["zhou"]}).status_code == 200
     token = "suite-only-" + uuid4().hex
@@ -299,6 +300,8 @@ def test_upgrade_preserves_legacy_activities_registrations_and_updates(isolated_
         base_schema = Path(__file__).resolve().parents[1] / "api" / "schema.sql"
         db.execute(base_schema.read_text(encoding="utf-8"))
         db.execute("INSERT INTO members (id, name) VALUES ('casey', 'Casey'), ('zhou', %s), ('lin', 'Lin')", ("小周",))
+        old_session = uuid4().hex
+        db.execute("INSERT INTO sessions (token_hash, member_id) VALUES (%s, 'zhou')", (digest(old_session),))
         db.execute("""
             INSERT INTO activities (id, organizer_id, title, kind, starts, place, capacity, note)
             VALUES ('legacy', 'casey', %s, %s, now() + interval '2 days', %s, 3, %s)
@@ -328,6 +331,9 @@ def test_upgrade_preserves_legacy_activities_registrations_and_updates(isolated_
         assert db.execute("SELECT * FROM registrations").fetchone() == existing_signup
         assert db.execute("SELECT id, revision, changes, reply_id FROM activity_updates ORDER BY id").fetchall() == existing_updates
         assert db.execute("SELECT * FROM update_recipients ORDER BY member_id").fetchall() == existing_receipts
+    retained = TestClient(app)
+    retained.cookies.set(SESSION, old_session)
+    assert retained.get("/api/session").json() == {"id": "zhou", "name": "小周"}
     guest = TestClient(app)
     legacy_session = guest.post("/api/session", json={"account": "zhou", "password": DEMO_PASSWORDS["zhou"]})
     assert legacy_session.json()["name"] == "小周"
@@ -686,3 +692,165 @@ def test_signup_rechecks_an_invitation_declined_while_waiting(clients, isolated_
         db.commit()
         assert joining.result(timeout=5).status_code == 409
     assert host.get(path).json()["active_count"] == 0
+
+def account_payload(username, **changes):
+    return {"username": username, "name": "Local Test Member", "password": "local-account-test-value", **changes}
+
+
+def account_invitation(issuer, path=None):
+    result = issuer.post("/api/account-invitations", json={
+        "return_activity_id": path.rsplit("/", 1)[-1] if path else None,
+    })
+    assert result.status_code == 201
+    assert set(result.json()) == {"token", "expires_at"}
+    return result.json()["token"]
+
+
+def test_clean_signup_persists_without_demo_accounts(isolated_database):
+    with psycopg.connect(isolated_database) as db:
+        initialize(db)
+        initialize(db)
+        assert db.execute("SELECT count(*) FROM members").fetchone()[0] == 0
+    visitor = TestClient(app)
+    assert visitor.get("/api/auth/options").json() == []
+    body = account_payload(" Casey ", name="小周")
+    assert visitor.post("/api/session", json={"account": "casey", "password": DEMO_PASSWORDS["casey"]}).status_code == 401
+    signup = visitor.post("/api/accounts", json=body)
+    assert signup.status_code == 201
+    assert signup.json() == {"member": {"id": "casey", "name": "小周"}, "return_activity_id": None}
+    assert "HttpOnly" in signup.headers["set-cookie"]
+    assert "SameSite=strict" in signup.headers["set-cookie"]
+    assert signup.headers["cache-control"] == "no-store"
+    assert visitor.get("/api/session").json() == {"id": "casey", "name": "小周"}
+    assert visitor.post("/api/accounts", json=account_payload("second-user")).status_code == 409
+
+    with psycopg.connect(isolated_database) as db:
+        password, demo = db.execute("SELECT password_hash, is_demo FROM account_credentials").fetchone()
+        assert password.startswith("$argon2id$") and body["password"] not in password and not demo
+        initialize(db, fixtures=True)
+        assert db.execute("SELECT password_hash FROM account_credentials WHERE member_id = 'casey'").fetchone()[0] == password
+        assert db.execute("SELECT count(*) FROM activities WHERE organizer_id = 'casey'").fetchone()[0] == 0
+
+    visitor.delete("/api/session")
+    assert visitor.get("/api/session").status_code == 401
+    assert visitor.post("/api/session", json={"account": "casey", "password": DEMO_PASSWORDS["casey"]}).status_code == 401
+    assert visitor.post("/api/session", json={"account": "CASEY", "password": body["password"]}).status_code == 200
+
+
+def test_invited_and_self_registered_members_return_and_join_independently(clients, isolated_database):
+    host, _, _ = clients
+    _, path, _ = publish(host, capacity=4)
+    _, other, _ = publish(host, title="Other event")
+    activity_id = path.rsplit("/", 1)[-1]
+    token = account_invitation(host, path)
+    invited = TestClient(app)
+    signup = TestClient(app)
+    assert invited.get(path).status_code == 401
+    assert invited.post("/api/account-invitations", json={}).status_code == 401
+    assert invited.post("/api/account-invitations/validate", json={"token": token}).status_code == 200
+    draft_invited = account_payload("invited-reader", invitation_token=token, return_activity_id=other.rsplit("/", 1)[-1])
+    draft_signup = account_payload("self-registered", return_activity_id=activity_id)
+
+    for index, (visitor, body) in enumerate(((invited, draft_invited), (signup, draft_signup))):
+        created = visitor.post("/api/accounts", json=body)
+        assert created.status_code == 201
+        assert created.json()["return_activity_id"] == activity_id
+        assert visitor.get("/api/friends").json() == []
+        before = visitor.get(path).json()
+        assert before["registration"] is None and before["active_count"] == index
+        assert visitor.get("/api/activities?view=joined").json() == []
+        assert visitor.put(path + "/registration").json()["registration"] == "joined"
+        visitor.delete("/api/session")
+        assert visitor.post("/api/session", json={"account": body["username"], "password": body["password"]}).status_code == 200
+        assert [item["id"] for item in visitor.get("/api/activities?view=joined").json()] == [activity_id]
+
+    assert host.get(path).json()["active_count"] == 2
+    with psycopg.connect(isolated_database) as db:
+        [(stored, destination, redeemer)] = db.execute(
+            "SELECT token_hash, return_activity_id, redeemed_by FROM account_invitations"
+        ).fetchall()
+        assert (stored, destination, redeemer) == (digest(token), activity_id, "invited-reader")
+        assert stored != token
+
+
+def test_expired_used_and_duplicate_accounts_keep_invitation_and_credentials_consistent(clients, isolated_database):
+    host, _, _ = clients
+    clean = TestClient(app)
+    token = account_invitation(host)
+    original = host.get("/api/session").json()
+    duplicate = clean.post("/api/accounts", json=account_payload(" CASEY ", invitation_token=token))
+    assert duplicate.status_code == 409
+    assert clean.get("/api/session").status_code == 401
+    assert clean.post("/api/account-invitations/validate", json={"token": token}).status_code == 200
+    assert host.get("/api/session").json() == original
+
+    body = account_payload("recovery-check", invitation_token=token)
+    assert clean.post("/api/accounts", json=body).status_code == 201
+    assert clean.post("/api/account-invitations/validate", json={"token": token}).status_code == 410
+    another = TestClient(app)
+    assert another.post("/api/accounts", json=account_payload("reused-link", invitation_token=token)).status_code == 410
+    assert another.get("/api/session").status_code == 401
+    expired = account_invitation(host)
+    with psycopg.connect(isolated_database) as db:
+        db.execute("UPDATE account_invitations SET expires_at = now() - interval '1 second' WHERE token_hash = %s",
+                   (digest(expired),))
+    assert another.post("/api/account-invitations/validate", json={"token": expired}).status_code == 410
+    assert another.post("/api/accounts", json=account_payload("expired-link", invitation_token=expired)).status_code == 410
+
+    malformed = another.post("/api/accounts", json=account_payload("invalid-input", password="tiny-secret",
+                                                                   invitation_token="invalid-token"))
+    assert malformed.status_code == 422
+    assert "tiny-secret" not in malformed.text and "invalid-token" not in malformed.text
+    assert another.post("/api/accounts", json=account_payload("expired-link")).status_code == 201
+    with psycopg.connect(isolated_database) as db:
+        assert db.execute("SELECT 1 FROM members WHERE id = 'reused-link'").fetchone() is None
+
+
+def test_concurrent_attempts_redeem_an_account_invitation_once(clients, isolated_database):
+    host, _, _ = clients
+    token = account_invitation(host)
+    gate = Barrier(2)
+
+    def redeem(username):
+        visitor = TestClient(app)
+        gate.wait(timeout=5)
+        return visitor.post("/api/accounts", json=account_payload(username, invitation_token=token)).status_code
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(redeem, username) for username in ("redeemer-one", "redeemer-two")]
+        assert sorted(future.result(timeout=15) for future in futures) == [201, 410]
+    with psycopg.connect(isolated_database) as db:
+        [(redeemed,)] = db.execute("SELECT redeemed_by FROM account_invitations").fetchall()
+        assert db.execute("SELECT id FROM members WHERE id LIKE 'redeemer-%'").fetchall() == [(redeemed,)]
+
+
+def test_return_ids_are_local_and_account_invitations_do_not_grant_private_activity_access(clients):
+    host, invited, _ = clients
+    friend = host.post("/api/friends/requests", json={"username": "zhou"}).json()
+    invited.patch(f"/api/friends/requests/{friend[0]['id']}", json={"status": "accepted"})
+    _, private, _ = publish(host, title="Private workshop", visibility="invite_only", invitees=["zhou"])
+    activity_id = private.rsplit("/", 1)[-1]
+    assert host.post("/api/account-invitations", json={"return_activity_id": activity_id}).status_code == 404
+    assert host.post("/api/account-invitations", json={"return_activity_id": "//outside.example"}).status_code == 422
+    account = TestClient(app)
+    for outside in ("https://outside.example", "//outside.example", "../discover", "other%2fpath"):
+        response = account.post("/api/accounts", json=account_payload("new-reader", return_activity_id=outside))
+        assert response.status_code == 422 and "location" not in response.headers
+
+    token = account_invitation(host)
+    created = account.post("/api/accounts", json=account_payload("new-reader", return_activity_id=activity_id,
+                                                                 invitation_token=token))
+    assert created.status_code == 201 and created.json()["return_activity_id"] is None
+    direct = TestClient(app)
+    self_signup = direct.post("/api/accounts", json=account_payload("second-reader", return_activity_id=activity_id))
+    assert self_signup.status_code == 201 and self_signup.json()["return_activity_id"] is None
+    for visitor in (account, direct):
+        for method, endpoint in (("GET", private), ("PUT", private + "/registration")):
+            unavailable = visitor.request(method, endpoint)
+            assert unavailable.status_code == 404
+            assert unavailable.json() == {"detail": "Activity not found."}
+        assert visitor.get("/api/activities?view=discover").json() == []
+        assert visitor.get("/api/activities?view=invited").json() == []
+        assert visitor.get("/api/updates").json() == []
+    assert invited.get(private).status_code == 200
+    assert invited.put(private + "/registration").json()["registration"] == "joined"

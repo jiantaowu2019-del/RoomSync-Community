@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { message, request, type FriendRelationship, type Member, type Visibility } from './api'
 import { Button, Heading } from './views'
+import { AccountInvite } from './accounts'
 
 export function FriendsPage({ relationships, onChange, error }: {
   relationships: FriendRelationship[] | undefined
@@ -61,6 +62,7 @@ export function FriendsPage({ relationships, onChange, error }: {
           })}>Send friend request</Button>}
       </div>}
     </section>
+    <AccountInvite />
     <section className="rs-panel rs-friends-section" aria-labelledby="friend-requests">
       <h2 id="friend-requests">Requests</h2>
       {!requests ? <p role="status">Loading requests…</p>

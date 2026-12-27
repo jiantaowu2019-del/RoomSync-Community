@@ -9,6 +9,7 @@ import { PrivateLedger, ShareActivity } from './attendance'
 import { RegionPicker, regionName } from './regions'
 import { AudiencePicker, FriendsPage } from './friends'
 import { LocalPostDetail, LocalPosts } from './localPosts'
+import { AccountInvite, AuthEntry, SignedInInvitation, finishRegistration, readAccountInvitation } from './accounts'
 import { ActivityForm, ActivityHeader, blankDraft, Button, Cards, Changes, Chip, Description, Facts, Filter,
   Heading, Hero, isClosed, labels, spots, time, toLocalInput, type FormDraft } from './views'
 import './prototype.css'
@@ -39,37 +40,9 @@ function Brand({ mobile = false }: { mobile?: boolean }) {
   </div>
 }
 
-function Login({ onLogin }: { onLogin: (member: Member) => void }) {
-  const [error, setError] = useState('')
-  const [busy, setBusy] = useState(false)
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    const form = new FormData(event.currentTarget)
-    setBusy(true)
-    setError('')
-    try {
-      onLogin(await request<Member>('session', 'POST', { account: form.get('account'), password: form.get('password') }))
-    } catch (error) { setError(message(error)) }
-    finally { setBusy(false) }
-  }
-  return <main className="rs-main rs-login">
-    <div className="rs-login-brand"><span className="rs-mark" aria-hidden="true">R</span>RoomSync Community</div>
-    <Heading title="Sign in to a demo account" />
-    <form className="rs-panel rs-form" onSubmit={submit}>
-      <label className="rs-field rs-wide">Demo account
-        <select name="account" defaultValue="casey">
-          <option value="casey">Casey</option><option value="zhou">Zhou</option><option value="lin">Lin</option>
-        </select>
-      </label>
-      <label className="rs-field rs-wide">Password<input name="password" type="password" autoComplete="current-password" required /></label>
-      {error && <p className="rs-error rs-wide" role="alert">{error}</p>}
-      <div className="rs-wide"><Button type="submit" style="rs-primary" disabled={busy}>Sign in</Button></div>
-    </form>
-  </main>
-}
-
 function App() {
   const [member, setMember] = useState<Member | null>()
+  const [invitation, setInvitation] = useState(readAccountInvitation)
   const [error, setError] = useState('')
   const load = () => {
     setError('')
@@ -79,10 +52,25 @@ function App() {
     })
   }
   useEffect(load, [])
+  useEffect(() => {
+    const read = () => setInvitation(readAccountInvitation())
+    window.addEventListener('hashchange', read)
+    return () => window.removeEventListener('hashchange', read)
+  }, [])
+
+  function clearInvitation(activityId: string | null = null) {
+    finishRegistration(activityId)
+    setInvitation(null)
+  }
+
   if (member === undefined) return <main className="rs-main">
     {error ? <><p role="alert">{error}</p><Button onClick={load}>Try again</Button></> : <p role="status">Connecting to the local community…</p>}
   </main>
-  return member ? <Community member={member} onLogout={() => setMember(null)} /> : <Login onLogin={setMember} />
+  if (!member) return <AuthEntry invitation={invitation} onLogin={setMember} onLeaveInvitation={clearInvitation}
+    onRegister={result => { clearInvitation(result.return_activity_id); setMember(result.member) }} />
+  if (invitation !== null) return <SignedInInvitation member={member}
+    onContinue={clearInvitation} onLogout={() => setMember(null)} />
+  return <Community member={member} onLogout={() => setMember(null)} />
 }
 
 function Community({ member, onLogout }: { member: Member; onLogout: () => void }) {
@@ -383,7 +371,7 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
 
   return <div className="rs-shell">
     <header className="rs-top">
-      <Brand mobile /><span className="rs-environment">Local demo</span>
+      <Brand mobile /><span className="rs-environment">Local Community</span>
       <div className="rs-demo-role"><span>{member.name}</span><Button disabled={busy} onClick={() =>
         void action(async () => { await request('session', 'DELETE'); onLogout() })}>Sign out</Button></div>
       <Button style="rs-primary" disabled={busy} onClick={() => startForm(null)}>＋ Publish activity</Button>
@@ -485,6 +473,7 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
             </div>
           </section>}
           <Description note={active.note} />
+          {active.visibility === 'public' && <AccountInvite key={`account-invite-${active.id}`} activityId={active.id} />}
           <CoordinationPanels key={active.id} activity={active} host={host} questionId={route.question} />
           {host && <section className="rs-panel rs-description">
             <h2>Roster · {active.active_count} registered</h2>

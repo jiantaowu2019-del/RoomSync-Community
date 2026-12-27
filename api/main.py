@@ -1,19 +1,22 @@
 import os
 import secrets
 from datetime import datetime, timezone
-from hashlib import sha256
 from pathlib import Path
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 import psycopg
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 
+from .accounts import (AccountDraft, AccountInvitationDraft, InvitationLookup, Login, create_account,
+                       digest, find_invitation, issue_invitation, verify_password)
 from .attendance import activity_calendar, configured_ledger_origin, https_map_url
 from .discussion import validate_content, withdraw_content
 from .friends import find_member, friend_requests, respond_to_friend_request, send_friend_request, validate_invitees
@@ -22,12 +25,6 @@ from .setup import DEFAULT_DSN
 
 app = FastAPI(title="RoomSync Community")
 SESSION = "roomsync_community_session"
-DEMO_PASSWORDS = {"casey": "Casey-local-v1", "zhou": "Zhou-local-v1", "lin": "Lin-local-v1"}
-
-
-class Login(BaseModel):
-    account: str
-    password: str
 
 
 class Draft(BaseModel):
@@ -112,18 +109,19 @@ def connection():
 Database = Annotated[psycopg.Connection, Depends(connection, scope="function")]
 
 
-def digest(token):
-    return sha256(token.encode()).hexdigest()
-
-
-def current_member(request: Request, db: Database):
-    token = request.cookies.get(SESSION, "")
-    member = db.execute("""
+def session_member(db, token):
+    if not token:
+        return None
+    return db.execute("""
         SELECT m.id, m.name FROM sessions s JOIN members m ON m.id = s.member_id
         WHERE token_hash = %s AND expires_at > now()
     """, (digest(token),)).fetchone()
+
+
+def current_member(request: Request, db: Database):
+    member = session_member(db, request.cookies.get(SESSION))
     if member is None:
-        fail(401, "Sign in to a local demo account.")
+        fail(401, "Sign in to RoomSync Community.")
     return member
 
 
@@ -141,20 +139,32 @@ async def local_origin(request, call_next):
     return result
 
 
-@app.post("/api/session")
-def login(body: Login, request: Request, response: Response, db: Database):
-    expected = DEMO_PASSWORDS.get(body.account)
-    if expected is None or not secrets.compare_digest(body.password.encode(), expected.encode()):
-        fail(401, "Check your account and password, then try again.")
-    member = db.execute("SELECT id, name FROM members WHERE id = %s", (body.account,)).fetchone()
-    if member is None:
-        fail(503, "Set up the local database first.")
+@app.exception_handler(RequestValidationError)
+async def validation_error(request: Request, error: RequestValidationError):
+    if request.url.path in {"/api/session", "/api/accounts", "/api/account-invitations/validate"}:
+        return JSONResponse({"detail": "Check the fields and try again."}, status_code=422)
+    return await request_validation_exception_handler(request, error)
+
+
+def start_session(db, member_id, request, response):
     old = request.cookies.get(SESSION)
     if old:
         db.execute("DELETE FROM sessions WHERE token_hash = %s", (digest(old),))
     token = secrets.token_urlsafe(32)
-    db.execute("INSERT INTO sessions (token_hash, member_id) VALUES (%s, %s)", (digest(token), member["id"]))
-    response.set_cookie(SESSION, token, max_age=604800, httponly=True, samesite="strict")
+    db.execute("INSERT INTO sessions (token_hash, member_id) VALUES (%s, %s)", (digest(token), member_id))
+    response.set_cookie(SESSION, token, max_age=604800, httponly=True,
+                        samesite="strict", secure=request.url.scheme == "https")
+
+
+@app.post("/api/session")
+def login(body: Login, request: Request, response: Response, db: Database):
+    member = db.execute("""
+        SELECT m.id, m.name, c.password_hash FROM members m
+        JOIN account_credentials c ON c.member_id = m.id WHERE m.id = %s
+    """, (body.account,)).fetchone()
+    if member is None or not verify_password(member.pop("password_hash"), body.password.get_secret_value()):
+        fail(401, "Check your username and password, then try again.")
+    start_session(db, member["id"], request, response)
     return member
 
 
@@ -168,6 +178,34 @@ def logout(request: Request, response: Response, db: Database):
     db.execute("DELETE FROM sessions WHERE token_hash = %s", (digest(request.cookies.get(SESSION, "")),))
     response.delete_cookie(SESSION)
     return {"ok": True}
+
+
+@app.get("/api/auth/options")
+def demo_accounts(db: Database):
+    return db.execute("""
+        SELECT m.id, m.name FROM account_credentials c JOIN members m ON m.id = c.member_id
+        WHERE c.is_demo ORDER BY m.name, m.id
+    """).fetchall()
+
+
+@app.post("/api/accounts", status_code=201)
+def sign_up(body: AccountDraft, request: Request, response: Response, db: Database):
+    if session_member(db, request.cookies.get(SESSION)):
+        fail(409, "Sign out before creating a new account.")
+    member, activity_id = create_account(db, body)
+    start_session(db, member["id"], request, response)
+    return {"member": member, "return_activity_id": activity_id}
+
+
+@app.post("/api/account-invitations", status_code=201)
+def account_invitation(body: AccountInvitationDraft, db: Database, member: Member):
+    return issue_invitation(db, member["id"], body.return_activity_id)
+
+
+@app.post("/api/account-invitations/validate")
+def validate_invitation(body: InvitationLookup, db: Database):
+    find_invitation(db, digest(body.token))
+    return {"valid": True}
 
 
 def county_region(db, county_id):

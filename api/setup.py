@@ -5,7 +5,10 @@ from pathlib import Path
 
 import psycopg
 
+from .accounts import password_hash
+
 DEFAULT_DSN = "postgresql://roomsync@127.0.0.1:55436/roomsync_community"
+DEMO_PASSWORDS = {"casey": "Casey-local-v1", "zhou": "Zhou-local-v1", "lin": "Lin-local-v1"}
 MEMBERS = [
     ("casey", "Casey"), ("zhou", "Zhou"), ("lin", "Lin"), ("jamie", "Jamie"),
     ("mina", "Mina"), ("olivia", "Olivia"), ("alex", "Alex"),
@@ -25,14 +28,40 @@ EVENTS = [
 ]
 
 
+def add_demo_credential(db, member_id):
+    db.execute("""
+        INSERT INTO account_credentials (member_id, password_hash, is_demo) VALUES (%s, %s, true)
+        ON CONFLICT (member_id) DO NOTHING
+    """, (member_id, password_hash(DEMO_PASSWORDS[member_id])))
+
+
+def seed_demo_members(db):
+    for member_id, name in MEMBERS:
+        added = db.execute("INSERT INTO members VALUES (%s, %s) ON CONFLICT DO NOTHING RETURNING id",
+                           (member_id, name)).fetchone()
+        if added and member_id in DEMO_PASSWORDS:
+            add_demo_credential(db, member_id)
+
+
 def initialize(db, fixtures=False):
-    for filename in ("schema.sql", "coordination.sql", "attendance.sql", "regions.sql", "invitations.sql", "local_posts.sql"):
+    first_account_setup = db.execute("SELECT to_regclass('account_credentials') IS NULL").fetchone()[0]
+    for filename in ("schema.sql", "coordination.sql", "attendance.sql", "regions.sql", "invitations.sql",
+                     "local_posts.sql", "accounts.sql"):
         db.execute(Path(__file__).with_name(filename).read_text(encoding="utf-8"))
-    with db.cursor() as cursor:
-        cursor.executemany("INSERT INTO members VALUES (%s, %s) ON CONFLICT DO NOTHING", MEMBERS)
+    if first_account_setup:
+        # These existing identities could sign in before credentials moved into PostgreSQL.
+        existing_demos = db.execute("SELECT id FROM members WHERE id = ANY(%s)", (list(DEMO_PASSWORDS),))
+        for (member_id,) in existing_demos:
+            add_demo_credential(db, member_id)
     if not fixtures:
         return
+    seed_demo_members(db)
+    registered = {member_id for (member_id,) in db.execute(
+        "SELECT member_id FROM account_credentials WHERE NOT is_demo"
+    )}
     for activity_id, host, title, kind, day, hour, place, capacity, note, members in EVENTS:
+        if registered.intersection((host, *members)):
+            continue
         result = db.execute("""
             INSERT INTO activities (id, organizer_id, title, kind, starts, place, capacity, note)
             VALUES (%s, %s, %s, %s,

@@ -9,6 +9,11 @@ body { margin: 0; }
 #rs-activity-concept .rs-top .rs-demo-role .rs-button { min-height: 34px; padding-block: 4px; }
 #rs-activity-concept .rs-login { max-width: 450px; margin: 10vh auto 0; }
 #rs-activity-concept .rs-login-brand { display: flex; align-items: center; gap: 10px; margin-bottom: 19px; font-weight: 750; }
+#rs-activity-concept .rs-auth-panel, #rs-activity-concept .rs-account-invite { display: grid; gap: 8px; }
+#rs-activity-concept .rs-account-invite { margin-block: 10px; max-width: 660px; }
+#rs-activity-concept .rs-account-intro { margin-bottom: 12px; }
+#rs-activity-concept .rs-demo-option { border-top: 1px solid var(--rs-line); padding-top: 12px; }
+#rs-activity-concept .rs-login .rs-form p { margin: 0; }
 #rs-activity-concept .rs-nav button:disabled { opacity: .75; }
 #rs-activity-concept .rs-nav button { min-width: 0; white-space: normal; line-height: 1.2; text-align: start; }
 #rs-activity-concept .rs-nav button svg { flex: 0 0 15px; }
