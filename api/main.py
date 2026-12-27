@@ -10,10 +10,12 @@ import psycopg
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
+from psycopg import sql
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 
+from .attendance import activity_calendar, configured_ledger_origin, https_map_url
 from .setup import DEFAULT_DSN
 
 app = FastAPI(title="RoomSync Community")
@@ -32,6 +34,7 @@ class Draft(BaseModel):
     kind: Literal["运动", "桌游", "户外", "聚餐", "其他"]
     starts: AwareDatetime
     place: str = Field(min_length=1, max_length=100)
+    map_url: str | None = Field(default=None, max_length=2048)
     capacity: int = Field(strict=True, ge=1, le=99)
     note: str = Field(max_length=600)
 
@@ -40,6 +43,15 @@ class Draft(BaseModel):
     def valid_activity_text(cls, value, info):
         if (info.field_name != "note" and not value.strip()) or "\x00" in value:
             raise ValueError("Enter valid activity text.")
+        return value
+
+    @field_validator("map_url")
+    @classmethod
+    def valid_map_url(cls, value):
+        if value in (None, ""):
+            return None
+        if not https_map_url(value):
+            raise ValueError("Enter an HTTPS link to Google Maps, Apple Maps or OpenStreetMap.")
         return value
 
 
@@ -55,6 +67,11 @@ class Edit(Draft):
 class Content(BaseModel):
     model_config = ConfigDict(extra="forbid")
     body: str
+
+
+class LedgerReference(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    group_id: int = Field(strict=True, ge=1, le=9007199254740991)
 
 
 def fail(code, detail):
@@ -128,7 +145,7 @@ def logout(request: Request, response: Response, db: Database):
 
 
 ACTIVITIES = """
-    SELECT a.id, a.title, a.kind, a.starts, a.place, a.capacity, a.note, a.organizer_id,
+    SELECT a.id, a.title, a.kind, a.starts, a.place, a.map_url, a.capacity, a.note, a.organizer_id,
            a.revision, a.cancelled_at IS NOT NULL AS cancelled,
            a.starts <= statement_timestamp() AS started, m.name AS organizer,
            seat_count.active_count, mine.registration, mine.last_cancelled_at
@@ -195,10 +212,10 @@ def publish(body: Publication, db: Database, member: Member):
     if existing is None:
         future(body.starts)
         existing = db.execute("""
-            INSERT INTO activities (id, organizer_id, title, kind, starts, place, capacity, note, publish_key)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+            INSERT INTO activities (id, organizer_id, title, kind, starts, place, map_url, capacity, note, publish_key)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             ON CONFLICT (publish_key) DO NOTHING RETURNING id, organizer_id
-        """, (uuid4().hex, member["id"], body.title, body.kind, body.starts, body.place, body.capacity,
+        """, (uuid4().hex, member["id"], body.title, body.kind, body.starts, body.place, body.map_url, body.capacity,
               body.note, body.key)).fetchone()
         if existing is None:
             existing = db.execute("SELECT id, organizer_id FROM activities WHERE publish_key = %s",
@@ -288,13 +305,16 @@ def edit(activity_id: str, body: Edit, db: Database, member: Member):
         changes.append({"field": "starts", "before": activity["starts"].isoformat(), "after": body.starts.isoformat()})
     if body.place != activity["place"]:
         changes.append({"field": "place", "before": activity["place"], "after": body.place})
+    map_url = body.map_url if "map_url" in body.model_fields_set else activity["map_url"]
+    if map_url != activity["map_url"]:
+        changes.append({"field": "map_url", "before": activity["map_url"], "after": map_url})
     if changes and active and not body.confirm:
         return {"review": {"changes": changes, "count": len(active)}}
 
     db.execute("""
-        UPDATE activities SET title = %s, kind = %s, starts = %s, place = %s, capacity = %s,
+        UPDATE activities SET title = %s, kind = %s, starts = %s, place = %s, map_url = %s, capacity = %s,
                               note = %s, revision = revision + 1 WHERE id = %s
-    """, (body.title, body.kind, body.starts, body.place, body.capacity, body.note, activity_id))
+    """, (body.title, body.kind, body.starts, body.place, map_url, body.capacity, body.note, activity_id))
     if changes and active:
         update = db.execute("""
             INSERT INTO activity_updates (activity_id, revision, title, changes)
@@ -306,22 +326,83 @@ def edit(activity_id: str, body: Edit, db: Database, member: Member):
     return {"activity": activity_view(db, member["id"], activity_id), "notified": len(active) if changes else 0}
 
 
-def coordination_view(db, activity_id):
+@app.get("/api/activities/{activity_id}/calendar.ics")
+def calendar_download(activity_id: str, request: Request, db: Database, member: Member):
+    db.execute("SELECT id FROM activities WHERE id = %s FOR SHARE", (activity_id,))
+    activity = activity_view(db, member["id"], activity_id)
+    if activity["registration"] != "joined" or activity["cancelled"]:
+        fail(403, "An active registration is needed to export this activity.")
+    url = f"{request.base_url}#/discover/{activity_id}"
+    return Response(activity_calendar(activity, url), media_type="text/calendar",
+                    headers={"Content-Disposition": 'attachment; filename="roomsync-activity.ics"'})
+
+
+def ledger_reference(db, activity_id, origin):
+    row = db.execute("SELECT origin, group_id FROM activity_ledger_links WHERE activity_id = %s",
+                     (activity_id,)).fetchone()
+    link = None
+    if row:
+        link = {"group_id": row["group_id"], "url": (
+            f"{origin}/groups/{row['group_id']}" if origin and origin == row["origin"] else None
+        )}
+    return {"configured": bool(origin), "link": link}
+
+
+@app.get("/api/activities/{activity_id}/ledger")
+def get_ledger_reference(activity_id: str, db: Database, member: Member):
+    activity = db.execute("SELECT organizer_id FROM activities WHERE id = %s", (activity_id,)).fetchone()
+    if activity is None:
+        fail(404, "Activity not found.")
+    if activity["organizer_id"] != member["id"]:
+        fail(403, "Only the organizer can manage this activity.")
+    origin = configured_ledger_origin(os.environ.get("ROOMSYNC_LEDGER_ORIGIN", ""))
+    return ledger_reference(db, activity_id, origin)
+
+
+@app.put("/api/activities/{activity_id}/ledger")
+def save_ledger_reference(activity_id: str, reference: LedgerReference, db: Database, member: Member):
+    lock_activity(db, activity_id, member["id"])
+    origin = configured_ledger_origin(os.environ.get("ROOMSYNC_LEDGER_ORIGIN", ""))
+    if origin is None:
+        fail(409, "Configure the Ledger origin before linking a group.")
+    db.execute("""
+        INSERT INTO activity_ledger_links (activity_id, origin, group_id) VALUES (%s, %s, %s)
+        ON CONFLICT (activity_id) DO UPDATE SET origin = excluded.origin, group_id = excluded.group_id
+    """, (activity_id, origin, reference.group_id))
+    return ledger_reference(db, activity_id, origin)
+
+
+@app.delete("/api/activities/{activity_id}/ledger")
+def remove_ledger_reference(activity_id: str, db: Database, member: Member):
+    lock_activity(db, activity_id, member["id"])
+    db.execute("DELETE FROM activity_ledger_links WHERE activity_id = %s", (activity_id,))
+    return ledger_reference(db, activity_id, configured_ledger_origin(os.environ.get("ROOMSYNC_LEDGER_ORIGIN", "")))
+
+
+def coordination_view(db, activity_id, member_id):
     note = db.execute("SELECT body FROM activity_pinned_notes WHERE activity_id = %s", (activity_id,)).fetchone()
     questions = db.execute("""
-        SELECT q.id, q.body, q.created_at, m.name AS author, q.author_id = a.organizer_id AS organizer
+        SELECT q.id, q.body, q.created_at, q.withdrawn_at IS NOT NULL AS withdrawn,
+               CASE WHEN q.author_id = %s AND q.withdrawn_at IS NULL AND a.cancelled_at IS NULL
+                    AND statement_timestamp() < q.created_at + interval '120 seconds'
+                    THEN q.created_at + interval '120 seconds' END AS withdraw_until,
+               m.name AS author, q.author_id = a.organizer_id AS organizer
         FROM activity_questions q JOIN members m ON m.id = q.author_id
         JOIN activities a ON a.id = q.activity_id WHERE q.activity_id = %s ORDER BY q.id
-    """, (activity_id,)).fetchall()
+    """, (member_id, activity_id)).fetchall()
     by_id = {question["id"]: question for question in questions}
     for question in questions:
         question["replies"] = []
     for reply in db.execute("""
-        SELECT r.id, r.question_id, r.body, r.created_at, m.name AS author, r.author_id = a.organizer_id AS organizer
+        SELECT r.id, r.question_id, r.body, r.created_at, r.withdrawn_at IS NOT NULL AS withdrawn,
+               CASE WHEN r.author_id = %s AND r.withdrawn_at IS NULL AND a.cancelled_at IS NULL
+                    AND statement_timestamp() < r.created_at + interval '120 seconds'
+                    THEN r.created_at + interval '120 seconds' END AS withdraw_until,
+               m.name AS author, r.author_id = a.organizer_id AS organizer
         FROM activity_replies r JOIN activity_questions q ON q.id = r.question_id
         JOIN members m ON m.id = r.author_id JOIN activities a ON a.id = q.activity_id
         WHERE q.activity_id = %s ORDER BY r.id
-    """, (activity_id,)):
+    """, (member_id, activity_id)):
         by_id[reply.pop("question_id")]["replies"].append(reply)
     return {"pinned_note": note["body"] if note else None, "questions": questions}
 
@@ -340,7 +421,7 @@ def validate_content(body, limit):
 def get_coordination(activity_id: str, db: Database, member: Member):
     if db.execute("SELECT id FROM activities WHERE id = %s FOR SHARE", (activity_id,)).fetchone() is None:
         fail(404, "Activity not found.")
-    return coordination_view(db, activity_id)
+    return coordination_view(db, activity_id, member["id"])
 
 
 @app.put("/api/activities/{activity_id}/pinned-note")
@@ -351,14 +432,14 @@ def save_pinned_note(activity_id: str, content: Content, db: Database, member: M
         INSERT INTO activity_pinned_notes (activity_id, body) VALUES (%s, %s)
         ON CONFLICT (activity_id) DO UPDATE SET body = excluded.body
     """, (activity_id, content.body))
-    return coordination_view(db, activity_id)
+    return coordination_view(db, activity_id, member["id"])
 
 
 @app.delete("/api/activities/{activity_id}/pinned-note")
 def remove_pinned_note(activity_id: str, db: Database, member: Member):
     require_coordination_open(lock_activity(db, activity_id, member["id"]))
     db.execute("DELETE FROM activity_pinned_notes WHERE activity_id = %s", (activity_id,))
-    return coordination_view(db, activity_id)
+    return coordination_view(db, activity_id, member["id"])
 
 
 @app.post("/api/activities/{activity_id}/questions", status_code=201)
@@ -367,7 +448,7 @@ def ask_question(activity_id: str, content: Content, db: Database, member: Membe
     validate_content(content.body, 1200)
     db.execute("INSERT INTO activity_questions (activity_id, author_id, body) VALUES (%s, %s, %s)",
                (activity_id, member["id"], content.body))
-    return coordination_view(db, activity_id)
+    return coordination_view(db, activity_id, member["id"])
 
 
 @app.post("/api/activities/{activity_id}/questions/{question_id}/replies", status_code=201)
@@ -375,10 +456,12 @@ def reply_to_question(activity_id: str, question_id: int, content: Content, db: 
     activity = lock_activity(db, activity_id)
     require_coordination_open(activity)
     validate_content(content.body, 1200)
-    question = db.execute("SELECT author_id FROM activity_questions WHERE id = %s AND activity_id = %s",
+    question = db.execute("SELECT author_id, withdrawn_at FROM activity_questions WHERE id = %s AND activity_id = %s",
                           (question_id, activity_id)).fetchone()
     if question is None:
         fail(404, "Question not found in this activity.")
+    if question["withdrawn_at"]:
+        fail(409, "This question has been withdrawn.")
     reply = db.execute("""
         INSERT INTO activity_replies (question_id, author_id, body) VALUES (%s, %s, %s) RETURNING id
     """, (question_id, member["id"], content.body)).fetchone()
@@ -389,13 +472,51 @@ def reply_to_question(activity_id: str, question_id: int, content: Content, db: 
         """, (activity_id, activity["title"], reply["id"])).fetchone()
         db.execute("INSERT INTO update_recipients (update_id, member_id) VALUES (%s, %s)",
                    (notice["id"], question["author_id"]))
-    return coordination_view(db, activity_id)
+    return coordination_view(db, activity_id, member["id"])
+
+
+def withdraw_post(db, activity_id, member_id, table, post_id):
+    # All discussion writes hold the activity lock, including cancellation.
+    relation = sql.Identifier(table)
+    post = db.execute(sql.SQL("SELECT author_id, withdrawn_at FROM {} WHERE id = %s").format(relation),
+                      (post_id,)).fetchone()
+    if post["author_id"] != member_id:
+        fail(403, "Only the author can withdraw this post.")
+    if not post["withdrawn_at"]:
+        changed = db.execute(sql.SQL("""
+            UPDATE {} SET body = NULL, withdrawn_at = statement_timestamp()
+            WHERE id = %s AND statement_timestamp() < created_at + interval '120 seconds'
+        """).format(relation), (post_id,))
+        if not changed.rowcount:
+            fail(409, "Posts can be withdrawn for 120 seconds after posting.")
+    return coordination_view(db, activity_id, member_id)
+
+
+@app.delete("/api/activities/{activity_id}/questions/{question_id}")
+def withdraw_question(activity_id: str, question_id: int, db: Database, member: Member):
+    require_coordination_open(lock_activity(db, activity_id))
+    if not db.execute("SELECT 1 FROM activity_questions WHERE id = %s AND activity_id = %s",
+                      (question_id, activity_id)).fetchone():
+        fail(404, "Question not found in this activity.")
+    return withdraw_post(db, activity_id, member["id"], "activity_questions", question_id)
+
+
+@app.delete("/api/activities/{activity_id}/questions/{question_id}/replies/{reply_id}")
+def withdraw_reply(activity_id: str, question_id: int, reply_id: int, db: Database, member: Member):
+    require_coordination_open(lock_activity(db, activity_id))
+    if not db.execute("""
+        SELECT 1 FROM activity_replies r JOIN activity_questions q ON q.id = r.question_id
+        WHERE r.id = %s AND q.id = %s AND q.activity_id = %s
+    """, (reply_id, question_id, activity_id)).fetchone():
+        fail(404, "Reply not found in this activity.")
+    return withdraw_post(db, activity_id, member["id"], "activity_replies", reply_id)
 
 
 @app.get("/api/updates")
 def list_updates(db: Database, member: Member):
     return db.execute("""
         SELECT u.id, u.activity_id, u.title, u.changes, r.read_at, reply.question_id,
+               reply.withdrawn_at IS NOT NULL AS reply_withdrawn,
                CASE WHEN u.reply_id IS NULL THEN 'schedule' ELSE 'reply' END AS kind
         FROM activity_updates u JOIN update_recipients r ON r.update_id = u.id
         LEFT JOIN activity_replies reply ON reply.id = u.reply_id

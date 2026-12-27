@@ -4,6 +4,7 @@ import { Bell, CalendarDays, Compass } from 'lucide-react'
 import { ApiError, kindLabels, kinds, message, request, type Activity, type Draft, type EditResult,
   type Member, type Review, type Update } from './api'
 import { CoordinationPanels } from './coordination'
+import { PrivateLedger, ShareActivity } from './attendance'
 import { ActivityForm, ActivityHeader, blankDraft, Button, Cards, Changes, Chip, Description, Facts, Filter,
   Heading, Hero, isClosed, labels, spots, time, toLocalInput, type FormDraft } from './views'
 import './prototype.css'
@@ -190,7 +191,7 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
   function startForm(target: Activity | null) {
     setEditTarget(target)
     setForm(target ? { title: target.title, kind: target.kind, starts: toLocalInput(target.starts),
-      place: target.place, capacity: String(target.capacity), note: target.note } : blankDraft)
+      place: target.place, map_url: target.map_url, capacity: String(target.capacity), note: target.note } : blankDraft)
     setKey(crypto.randomUUID())
     setError('')
     setNotice('')
@@ -284,6 +285,8 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
   const changed = new Set(updates.filter(item => item.kind === 'schedule' && !item.read_at).map(item => item.activity_id))
   const unreadCount = updates.filter(item => !item.read_at).length
   const items = list?.key === listKey ? list.items : undefined
+  const upcoming = items?.filter(item => !isClosed(item) && item.registration !== 'withdrawn')
+  const historyItems = items?.filter(item => isClosed(item) || item.registration === 'withdrawn').reverse()
   const spotlight = route.page === 'discover' && category === 'All' && items?.[0]?.id === 'badminton' ? items[0] : undefined
   const backLabel = nav.find(entry => entry.key === route.page)?.label ?? 'Discover'
   const latest = active && updates.find(update => update.kind === 'schedule' && update.activity_id === active.id)
@@ -375,6 +378,11 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
                 </> : spots(active) ? <Button style="rs-primary" disabled={busy} onClick={() => void registration(active, 'PUT')}>Join</Button>
                   : <Button disabled>Full</Button>}
               {latest && <Button disabled={busy} onClick={() => void showUpdate(latest, true)}>View schedule changes</Button>}
+              {joined && !active.cancelled && <>
+                <a className="rs-button" href={`/api/activities/${active.id}/calendar.ics`} download>Add to calendar</a>
+                <p className="rs-muted">Download the current arrangement as a calendar file.</p>
+              </>}
+              <ShareActivity key={active.id} activityId={active.id} />
               {active.last_cancelled_at && <p className="rs-muted">Last cancelled registration · {time(active.last_cancelled_at)}</p>}
             </section>
           </div>
@@ -394,6 +402,7 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
             {active.roster?.length ? <ul className="rs-members">{active.roster.map((row, index) =>
               <li key={index}>{row.name}</li>)}</ul> : <p>No one has registered yet.</p>}
           </section>}
+          {host && <PrivateLedger key={`ledger-${active.id}`} activityId={active.id} />}
         </>}
         {mode === 'browse' && !route.id && route.page === 'discover' && <>
           <Heading title="Discover">Browse upcoming community activities</Heading>
@@ -408,8 +417,18 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
         {mode === 'browse' && !route.id && route.page === 'mine' && <>
           <Heading title="My Activities">View your registrations and activities you organize</Heading>
           <Filter group="My Activities tabs" choices={tabs} value={tab} onSelect={setTab} />
-          {items ? <Cards items={items} member={member} changed={changed} open={id => move('mine', id)}
-            empty="No activities yet." /> : !error && <p role="status">Loading activity…</p>}
+          {upcoming && historyItems ? <>
+            <section aria-labelledby="upcoming-title">
+              <div className="rs-section-title"><h2 id="upcoming-title">Upcoming</h2></div>
+              <Cards items={upcoming} member={member} changed={changed} open={id => move('mine', id)}
+                empty="No upcoming activities." />
+            </section>
+            <section aria-labelledby="history-title">
+              <div className="rs-section-title"><h2 id="history-title">History</h2></div>
+              <Cards items={historyItems} member={member} changed={changed} open={id => move('mine', id)}
+                empty="No past or cancelled activities." />
+            </section>
+          </> : !error && <p role="status">Loading activity…</p>}
         </>}
         {mode === 'browse' && !route.id && route.page === 'updates' && <>
           <Heading title="Activity Updates">Updates for {member.name}</Heading>
@@ -418,7 +437,8 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
               aria-expanded={update.kind === 'schedule' ? openUpdate === update.id : undefined}
               aria-controls={update.kind === 'schedule' ? `rs-update-${update.id}` : undefined}>
               <span><strong>{update.title}</strong><span className="rs-card-meta">
-                {update.kind === 'reply' ? 'Reply to your question' : update.changes.map(change => labels[change.field]).join(' and ') + ' changed'}
+                {update.kind === 'reply' ? (update.reply_withdrawn ? 'Reply withdrawn' : 'Reply to your question')
+                  : update.changes.map(change => labels[change.field]).join(' and ') + ' changed'}
               </span></span>
               <span className="rs-chip" data-tone={update.read_at ? undefined : 'open'}>{update.read_at ? 'Read' : 'Unread'}</span>
             </button>

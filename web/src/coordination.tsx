@@ -44,6 +44,8 @@ function PostHeader({ post }: { post: Post }) {
   </header>
 }
 
+const canWithdraw = (post: Post) => !!post.withdraw_until && Date.parse(post.withdraw_until) > Date.now()
+
 export function CoordinationPanels({ activity, host, questionId }: {
   activity: Activity; host: boolean; questionId?: number
 }) {
@@ -55,6 +57,7 @@ export function CoordinationPanels({ activity, host, questionId }: {
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [refresh, setRefresh] = useState(0)
+  const [expiryTick, setExpiryTick] = useState(0)
   const version = useRef(0)
   const pending = useRef(false)
   const target = useRef<HTMLElement>(null)
@@ -77,6 +80,15 @@ export function CoordinationPanels({ activity, host, questionId }: {
     window.addEventListener('focus', load)
     return () => { live = false; window.removeEventListener('focus', load) }
   }, [path, refresh])
+
+  useEffect(() => {
+    if (!board) return
+    const posts = board.questions.flatMap(question => [question, ...question.replies])
+    const deadlines = posts.filter(canWithdraw).map(post => Date.parse(post.withdraw_until!))
+    if (!deadlines.length) return
+    const timer = window.setTimeout(() => setExpiryTick(value => value + 1), Math.min(...deadlines) - Date.now())
+    return () => window.clearTimeout(timer)
+  }, [board, expiryTick])
 
   useEffect(() => {
     if (questionId === undefined) focusedQuestion.current = undefined
@@ -158,20 +170,35 @@ export function CoordinationPanels({ activity, host, questionId }: {
           ref={questionId === question.id ? target : undefined} data-target={questionId === question.id || undefined}
           tabIndex={-1} className="rs-question" aria-label={`Question from ${question.author}`}>
           <PostHeader post={question} />
-          <p className="rs-member-text" dir="auto">{question.body}</p>
+          <p className={question.withdrawn ? 'rs-muted' : 'rs-member-text'} dir="auto">
+            {question.withdrawn ? 'Question withdrawn' : question.body}
+          </p>
           {question.replies.length > 0 && <ul className="rs-replies" aria-label="Replies">
             {question.replies.map(reply => <li key={reply.id}>
-              <PostHeader post={reply} /><p className="rs-member-text" dir="auto">{reply.body}</p>
+              <PostHeader post={reply} />
+              <p className={reply.withdrawn ? 'rs-muted' : 'rs-member-text'} dir="auto">
+                {reply.withdrawn ? 'Reply withdrawn' : reply.body}
+              </p>
+              {canWithdraw(reply) && !activity.cancelled && <Button style="rs-danger" disabled={busy}
+                onClick={() => void write(`questions/${question.id}/replies/${reply.id}`, 'DELETE', 'Reply withdrawn.')}>
+                Withdraw reply
+              </Button>}
             </li>)}
           </ul>}
-          {!activity.cancelled && (replyTo === question.id
+          {!activity.cancelled && !question.withdrawn && (replyTo === question.id
             ? <ContentEditor label="Your reply" submitLabel="Post reply" busy={busy}
               close={() => closeReply(question.id)} save={async body => {
                 const saved = await write(`questions/${question.id}/replies`, 'POST', 'Reply posted.', body)
                 if (saved) closeReply(question.id)
                 return saved
               }} />
-            : <Button disabled={busy} onClick={() => setReplyTo(question.id)}>Reply</Button>)}
+            : <div className="rs-actions">
+              <Button disabled={busy} onClick={() => setReplyTo(question.id)}>Reply</Button>
+              {canWithdraw(question) && <Button style="rs-danger" disabled={busy}
+                onClick={() => void write(`questions/${question.id}`, 'DELETE', 'Question withdrawn.')}>
+                Withdraw question
+              </Button>}
+            </div>)}
         </article>)}
         {!activity.cancelled && <ContentEditor label="Your question" submitLabel="Post question" busy={busy}
           save={body => write('questions', 'POST', 'Question posted.', body)} />}

@@ -1,5 +1,5 @@
 import type { FormEvent, ReactNode } from 'react'
-import { kindLabels, kinds, type Activity, type Change, type Draft, type Member } from './api'
+import { isApprovedMapUrl, kindLabels, kinds, type Activity, type Change, type Draft, type Member } from './api'
 
 const dateLabel = new Intl.DateTimeFormat('en-US', {
   year: 'numeric', month: 'numeric', day: 'numeric', weekday: 'short',
@@ -8,7 +8,7 @@ const dateLabel = new Intl.DateTimeFormat('en-US', {
 export const time = (value: string) => dateLabel.format(new Date(value))
 export const isClosed = (item: Activity) => item.cancelled || item.started || Date.parse(item.starts) <= Date.now()
 export const spots = (item: Activity) => item.capacity - item.active_count
-export const labels = { starts: 'Start time', place: 'Meeting location' }
+export const labels = { starts: 'Start time', place: 'Meeting location', map_url: 'Meeting map link' }
 
 export function Button({ children, onClick, style = '', disabled = false, type = 'button' }: {
   children: ReactNode; onClick?: () => void; style?: string; disabled?: boolean; type?: 'button' | 'submit'
@@ -85,7 +85,9 @@ export function ActivityHeader({ item, organizer, preview = false }: {
 export function Facts({ item, availability }: { item: Draft; availability: string }) {
   return <section className="rs-panel" aria-label="Activity time, location and capacity"><dl className="rs-info">
     <div><dt>Time</dt><dd>{time(item.starts)}</dd></div>
-    <div><dt>Location</dt><dd>{item.place}</dd></div>
+    <div><dt>Location</dt><dd>{item.place}
+      {item.map_url && <a className="rs-map-link" href={item.map_url} target="_blank" rel="noopener noreferrer">Open map</a>}
+    </dd></div>
     <div><dt>Spots</dt><dd>{availability}</dd></div>
   </dl></section>
 }
@@ -97,8 +99,8 @@ export function Description({ note }: { note: string }) {
 export function Changes({ changes }: { changes: Change[] }) {
   return <dl className="rs-change-list">{changes.map(({ field, before, after }) => <div key={field}>
     <dt>{labels[field]}</dt><dd>
-      <div><small>Previous</small><span>{field === 'starts' ? time(before) : before}</span></div>
-      <div><small>New</small><strong>{field === 'starts' ? time(after) : after}</strong></div>
+      <div><small>Previous</small><span>{field === 'starts' ? time(before) : before ?? 'No map link'}</span></div>
+      <div><small>New</small><strong>{field === 'starts' ? time(after) : after ?? 'No map link'}</strong></div>
     </dd>
   </div>)}</dl>
 }
@@ -108,7 +110,7 @@ export const toLocalInput = (value: string) => {
   const date = new Date(value)
   return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16)
 }
-export const blankDraft: FormDraft = { title: '', kind: '运动', starts: '', place: '', capacity: '', note: '' }
+export const blankDraft: FormDraft = { title: '', kind: '运动', starts: '', place: '', map_url: null, capacity: '', note: '' }
 
 export function ActivityForm({ form, setForm, activity, busy, submit, back }: {
   form: FormDraft; setForm: (draft: FormDraft) => void; activity: Activity | null;
@@ -124,6 +126,9 @@ export function ActivityForm({ form, setForm, activity, busy, submit, back }: {
     const starts = target.elements.namedItem('starts') as HTMLInputElement
     title.setCustomValidity(form.title.trim() ? '' : 'Enter an activity title.')
     place.setCustomValidity(form.place.trim() ? '' : 'Enter a public meeting location.')
+    const map = target.elements.namedItem('map_url') as HTMLInputElement
+    map.setCustomValidity(!form.map_url || isApprovedMapUrl(form.map_url) ? ''
+      : 'Enter an HTTPS link to Google Maps, Apple Maps or OpenStreetMap.')
     const keepTime = activity && toLocalInput(activity.starts) === form.starts
     const parsed = keepTime ? new Date(activity.starts) : new Date(form.starts)
     starts.setCustomValidity(parsed.getTime() > Date.now() ? '' : 'Choose a start time in the future.')
@@ -159,6 +164,11 @@ export function ActivityForm({ form, setForm, activity, busy, submit, back }: {
         <input type="number" name="capacity" required readOnly={locked} min={1} max={99} step={1}
           value={form.capacity} onChange={e => set('capacity', e.target.value)} />
         <small>Enter how many other members can register.</small>
+      </label>
+      <label className="rs-field rs-wide">Map link (optional)
+        <input type="url" name="map_url" maxLength={2048} value={form.map_url ?? ''}
+          placeholder="https://www.google.com/maps/…" onChange={e => set('map_url', e.target.value || null)} />
+        <small>Use Google Maps, Apple Maps or OpenStreetMap.</small>
       </label>
       <label className="rs-field rs-wide">Description
         <textarea name="note" maxLength={600} placeholder="Describe the activity or what to bring"

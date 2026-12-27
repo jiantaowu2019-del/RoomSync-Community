@@ -30,6 +30,10 @@ body { margin: 0; }
 #rs-activity-concept .rs-replies li + li { border-top: 1px solid var(--rs-line); }
 #rs-activity-concept .rs-post-meta { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px; font-size: 12px; overflow-wrap: anywhere; }
 #rs-activity-concept .rs-update > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+#rs-activity-concept .rs-map-link { display: block; width: fit-content; color: var(--rs-accent); }
+#rs-activity-concept .rs-private-ledger { display: grid; gap: 8px; }
+#rs-activity-concept .rs-private-ledger p { margin: 0; }
+#rs-activity-concept .rs-replies .rs-button { margin-top: 6px; }
 @media (max-width: 610px) {
   #rs-activity-concept { width: calc(100% - 16px); margin: 8px auto; }
   #rs-activity-concept .rs-shell { min-height: calc(100vh - 16px); }

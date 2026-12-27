@@ -308,16 +308,24 @@ def test_upgrade_preserves_legacy_activities_registrations_and_updates(isolated_
             VALUES ('legacy', 2, %s, '[{"field":"place","before":"Court 1","after":"Court 2"}]')
         """, ("羽毛球",))
         db.execute("INSERT INTO update_recipients VALUES (1, 'zhou', now()), (1, 'lin', NULL)")
+        db.execute(base_schema.with_name("coordination.sql").read_text(encoding="utf-8"))
+        db.execute("INSERT INTO activity_questions (activity_id, author_id, body) VALUES ('legacy', 'zhou', 'Old question')")
+        db.execute("INSERT INTO activity_replies (question_id, author_id, body) VALUES (1, 'casey', 'Old reply')")
+        db.execute("""
+            INSERT INTO activity_updates (activity_id, title, changes, reply_id)
+            VALUES ('legacy', 'Legacy activity', '[]', 1)
+        """)
+        db.execute("INSERT INTO update_recipients VALUES (2, 'zhou', now())")
         existing_activity = db.execute("SELECT * FROM activities").fetchone()
         existing_signup = db.execute("SELECT * FROM registrations").fetchone()
-        existing_update = db.execute("SELECT id, revision, changes FROM activity_updates").fetchone()
+        existing_updates = db.execute("SELECT id, revision, changes, reply_id FROM activity_updates ORDER BY id").fetchall()
         existing_receipts = db.execute("SELECT * FROM update_recipients ORDER BY member_id").fetchall()
     with psycopg.connect(isolated_database) as db:
         initialize(db)
         initialize(db)
-        assert db.execute("SELECT * FROM activities").fetchone() == existing_activity
+        assert db.execute("SELECT * FROM activities").fetchone() == (*existing_activity, None)
         assert db.execute("SELECT * FROM registrations").fetchone() == existing_signup
-        assert db.execute("SELECT id, revision, changes FROM activity_updates").fetchone() == existing_update
+        assert db.execute("SELECT id, revision, changes, reply_id FROM activity_updates ORDER BY id").fetchall() == existing_updates
         assert db.execute("SELECT * FROM update_recipients ORDER BY member_id").fetchall() == existing_receipts
     guest = TestClient(app)
     legacy_session = guest.post("/api/session", json={"account": "zhou", "password": DEMO_PASSWORDS["zhou"]})
@@ -325,7 +333,128 @@ def test_upgrade_preserves_legacy_activities_registrations_and_updates(isolated_
     path = "/api/activities/legacy"
     assert guest.get(path).json()["registration"] == "joined"
     assert guest.get(path).json()["note"] == "  自带球拍  "
-    assert guest.get(path + "/coordination").json() == {"pinned_note": None, "questions": []}
+    [old_question] = guest.get(path + "/coordination").json()["questions"]
+    assert old_question["body"] == "Old question" and not old_question["withdrawn"]
+    assert old_question["replies"][0]["body"] == "Old reply" and not old_question["replies"][0]["withdrawn"]
     assert guest.post(path + "/questions", json={"body": "Where should we meet?"}).status_code == 201
-    [notice] = updates(guest)
+    reply, notice = updates(guest)
+    assert reply["kind"] == "reply" and not reply["reply_withdrawn"] and reply["read_at"]
     assert notice["kind"] == "schedule" and notice["question_id"] is None and notice["read_at"]
+
+
+def test_map_only_update_and_calendar_use_the_latest_arrangement(clients):
+    host, guest, other = clients
+    map_url = "https://www.openstreetmap.org/?mlat=42.1&mlon=-71.1"
+    title = "Practice, drills; and doubles"
+    place = "Community Hall, East Entrance; Floor 2 " + "球" * 40
+    body, path, _ = publish(host, title=title, place=place)
+    calendar = path + "/calendar.ics"
+    assert guest.get(calendar).status_code == host.get(calendar).status_code == 403
+    for person in (guest, other):
+        assert person.put(path + "/registration").status_code == 200
+    revision = host.get(path).json()["revision"]
+    for invalid in ("http://maps.apple.com/", "https://maps.apple.com.evil.test/", "https://www.google.com/url?q=x",
+                    "https://user@maps.apple.com/", "https://maps.apple.com:444/",
+                    "https://www.google.com/maps/../url?q=x", "https://www.google.com/maps/%2e%2e/url?q=x"):
+        assert host.patch(path, json={**body, "map_url": invalid, "revision": revision}).status_code == 422
+    edit = {**body, "map_url": map_url, "revision": revision}
+    result = host.patch(path, json=edit).json()
+    expected_change = {"field": "map_url", "before": None, "after": map_url}
+    assert result["review"] == {"changes": [expected_change], "count": 2}
+    assert updates(guest) == []
+    assert host.patch(path, json={**edit, "confirm": True}).json()["notified"] == 2
+    assert host.patch(path, json={**edit, "confirm": True}).status_code == 409
+    for person in (guest, other):
+        [notice] = updates(person)
+        assert notice["kind"] == "schedule" and notice["changes"] == [expected_change]
+        assert person.get(path).json()["map_url"] == map_url
+
+    new_start = (datetime.fromisoformat(body["starts"]) + timedelta(hours=2)).isoformat()
+    revision = host.get(path).json()["revision"]
+    assert host.patch(path, json={**body, "starts": new_start, "revision": revision, "confirm": True}).json()["notified"] == 2
+    assert guest.get(path).json()["map_url"] == map_url
+    download = guest.get(calendar)
+    assert download.status_code == 200
+    assert download.headers["content-type"].startswith("text/calendar")
+    assert ".ics" in download.headers["content-disposition"]
+    assert all(len(line) <= 75 for line in download.content.split(b"\r\n"))
+    event = download.text.replace("\r\n ", "")
+    assert "DTSTART:" + datetime.fromisoformat(new_start).strftime("%Y%m%dT%H%M%SZ") in event
+    assert r"SUMMARY:Practice\, drills\; and doubles" in event
+    assert r"LOCATION:Community Hall\, East Entrance\; Floor 2 " + "球" * 40 in event
+    assert f"URL:http://testserver/#/discover/{path.rsplit('/', 1)[-1]}" in event
+    assert guest.delete(path + "/registration").status_code == 200
+    assert guest.get(calendar).status_code == 403
+    assert host.post(path + "/cancel").status_code == 200
+    assert other.get(calendar).status_code == 403
+
+
+def test_withdrawal_respects_authorship_and_the_server_deadline(clients, isolated_database):
+    host, guest, other = clients
+    _, path, _ = publish(host)
+    question = guest.post(path + "/questions", json={"body": "Bring a helmet?"}).json()["questions"][0]
+    question_path = f"{path}/questions/{question['id']}"
+    assert question["withdraw_until"]
+    for person in (host, other):
+        assert person.delete(question_path).status_code == 403
+        assert person.get(path + "/coordination").json()["questions"][0]["withdraw_until"] is None
+    reply = host.post(question_path + "/replies", json={"body": "Use the loaner if needed."}).json()["questions"][0]["replies"][0]
+    reply_path = f"{question_path}/replies/{reply['id']}"
+    assert guest.delete(reply_path).status_code == 403
+    with psycopg.connect(isolated_database) as db:
+        db.execute("UPDATE activity_questions SET created_at = clock_timestamp() - interval '110 seconds' WHERE id = %s",
+                   (question["id"],))
+    removed = guest.delete(question_path)
+    assert removed.status_code == 200
+    [placeholder] = removed.json()["questions"]
+    assert placeholder["withdrawn"] and placeholder["body"] is None
+    assert placeholder["replies"][0]["body"] == "Use the loaner if needed."
+    assert guest.delete(question_path).status_code == 200
+    assert host.post(question_path + "/replies", json={"body": "Late reply"}).status_code == 409
+    assert host.delete(reply_path).status_code == 200
+    [notice] = updates(guest)
+    assert notice["question_id"] == question["id"] and notice["reply_withdrawn"] and notice["read_at"] is None
+    assert guest.put(f"/api/updates/{notice['id']}/read").status_code == 200
+    assert guest.get(path + "/coordination").json()["questions"][0]["replies"][0]["body"] is None
+
+    late = guest.post(path + "/questions", json={"body": "Keep this question."}).json()["questions"][-1]
+    late_path = f"{path}/questions/{late['id']}"
+    with psycopg.connect(isolated_database) as db:
+        db.execute("UPDATE activity_questions SET created_at = clock_timestamp() - interval '120 seconds' WHERE id = %s",
+                   (late["id"],))
+    assert guest.delete(late_path).status_code == 409
+    assert guest.get(path + "/coordination").json()["questions"][-1]["body"] == "Keep this question."
+
+
+def test_private_ledger_reference_uses_only_the_configured_origin(clients, monkeypatch):
+    host, guest, other = clients
+    _, path, _ = publish(host)
+    activity_id = path.rsplit("/", 1)[-1]
+    endpoint = path + "/ledger"
+    monkeypatch.setenv("ROOMSYNC_LEDGER_ORIGIN", "https://example.test/groups")
+    assert host.get(endpoint).json() == {"configured": False, "link": None}
+    assert host.put(endpoint, json={"group_id": 7}).status_code == 409
+
+    monkeypatch.setenv("ROOMSYNC_LEDGER_ORIGIN", "http://127.0.0.1:8000/")
+    assert host.put(endpoint, json={"group_id": 0}).status_code == 422
+    assert host.put(endpoint, json={"group_id": 7, "url": "https://example.test"}).status_code == 422
+    assert host.put(endpoint, json={"group_id": 7}).json()["link"] == {
+        "group_id": 7, "url": "http://127.0.0.1:8000/groups/7",
+    }
+    for person in (guest, other):
+        assert person.get(endpoint).status_code == 403
+        assert person.put(endpoint, json={"group_id": 8}).status_code == 403
+        assert person.delete(endpoint).status_code == 403
+        assert person.get(path).json().get("ledger") is None
+        assert "groups/7" not in person.get("/api/activities").text
+    assert guest.put(path + "/registration").status_code == 200
+    assert "groups/7" not in guest.get(path + "/calendar.ics").text
+    assert host.get(endpoint).json()["link"]["group_id"] == 7
+    assert "groups/7" not in host.get(path).text
+
+    monkeypatch.setenv("ROOMSYNC_LEDGER_ORIGIN", "https://ledger.example.test")
+    assert host.get(endpoint).json()["link"] == {"group_id": 7, "url": None}
+    assert host.put(endpoint, json={"group_id": 8}).json()["link"]["url"] == "https://ledger.example.test/groups/8"
+    assert host.delete(endpoint).json()["link"] is None
+    assert host.get(endpoint).json()["link"] is None
+    assert guest.get(path).json()["id"] == activity_id and guest.get(path).json()["registration"] == "joined"

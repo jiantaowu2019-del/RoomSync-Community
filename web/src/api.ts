@@ -9,6 +9,7 @@ export type Draft = {
   kind: Kind
   starts: string
   place: string
+  map_url: string | null
   capacity: number
   note: string
 }
@@ -25,14 +26,32 @@ export type Activity = Draft & {
   roster?: { name: string }[]
 }
 export type Change = { field: 'starts' | 'place'; before: string; after: string }
+  | { field: 'map_url'; before: string | null; after: string | null }
 export type Update = {
   id: number; activity_id: string; title: string; changes: Change[]; read_at: string | null
-} & ({ kind: 'schedule'; question_id: null } | { kind: 'reply'; question_id: number })
-export type Post = { id: number; body: string; created_at: string; author: string; organizer: boolean }
+} & ({ kind: 'schedule'; question_id: null } | { kind: 'reply'; question_id: number; reply_withdrawn: boolean })
+export type Post = {
+  id: number; body: string | null; created_at: string; author: string; organizer: boolean
+  withdrawn: boolean; withdraw_until: string | null
+}
 export type Question = Post & { replies: Post[] }
 export type Coordination = { pinned_note: string | null; questions: Question[] }
 export type Review = { changes: Change[]; count: number }
 export type EditResult = { review: Review } | { activity: Activity; notified: number }
+export type LedgerReference = { configured: boolean; link: { group_id: number; url: string | null } | null }
+
+export function isApprovedMapUrl(value: string) {
+  if (!/^https:\/\//i.test(value) || /[\\\s\x00-\x1f\x7f]/u.test(value)) return false
+  try {
+    const url = new URL(value)
+    if (url.protocol !== 'https:' || url.port || url.username || url.password) return false
+    const host = url.hostname
+    const mapPath = url.pathname === '/maps' || url.pathname.startsWith('/maps/')
+    if (host === 'google.com' || host === 'www.google.com') return mapPath
+    if (host === 'maps.google.com') return url.pathname === '/' || mapPath
+    return ['maps.apple.com', 'openstreetmap.org', 'www.openstreetmap.org'].includes(host)
+  } catch { return false }
+}
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) { super(message) }

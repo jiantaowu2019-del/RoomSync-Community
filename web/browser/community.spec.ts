@@ -1,16 +1,17 @@
 import { expect, test, type BrowserContext, type Page } from '@playwright/test'
+import { readFile } from 'node:fs/promises'
 
 const evidence = process.env.ROOMSYNC_EVIDENCE_DIR ?? '../evidence'
 const viewport = { width: 1024, height: 810 }
 const phone = { width: 390, height: 844 }
 
-async function signIn(context: BrowserContext, account: 'casey' | 'zhou') {
+async function signIn(context: BrowserContext, account: 'casey' | 'zhou', address = '/') {
   const page = await context.newPage()
-  await page.goto('/')
+  await page.goto(address)
   await page.getByLabel('Demo account').selectOption(account)
   await page.getByLabel('Password').fill(account === 'casey' ? 'Casey-local-v1' : 'Zhou-local-v1')
   await page.getByRole('button', { name: 'Sign in', exact: true }).click()
-  await expect(page.getByRole('heading', { name: 'Discover' })).toBeVisible()
+  if (address === '/') await expect(page.getByRole('heading', { name: 'Discover' })).toBeVisible()
   return page
 }
 
@@ -272,4 +273,135 @@ test('a reply opens the original question and the registered participant sees cu
   await expect(guest.getByText(answer)).toBeVisible()
   await expect(guestButton('Post question')).toHaveCount(0)
   await Promise.all([hostContext.close(), guestContext.close()])
+})
+
+test('shared activities return after sign-in and keep attendance and Ledger actions private', async ({ browser, baseURL }) => {
+  const hostContext = await browser.newContext({ baseURL, viewport, permissions: ['clipboard-read', 'clipboard-write'] })
+  const guestContext = await browser.newContext({ baseURL, viewport: phone, hasTouch: true, isMobile: true })
+  try {
+    const host = await signIn(hostContext, 'casey')
+    const title = 'Community Badminton Practice'
+    const place = 'North Sports Hall, Court 3'
+    const starts = new Date(Date.now() + 9 * 86400000).toISOString()
+    const create = await host.request.post('/api/activities', { data: {
+      title, place, starts, kind: '运动', note: 'Bring indoor shoes.', capacity: 3, key: crypto.randomUUID(),
+    } })
+    expect(create.status()).toBe(201)
+    const { id } = await create.json() as { id: string }
+    await host.goto('/#/mine/' + id)
+
+    const hostButton = (name: string) => host.getByRole('button', { name, exact: true })
+    const ledger = host.getByRole('region', { name: 'Private Ledger link' })
+    await ledger.getByRole('button', { name: 'Link an existing group' }).click()
+    await ledger.getByLabel('Ledger group ID').fill('7105')
+    await ledger.getByRole('button', { name: 'Save Ledger link' }).click()
+    await expect(ledger.getByRole('link', { name: 'Open Ledger group' })).toHaveAttribute('href', 'http://localhost:8000/groups/7105')
+    await host.reload()
+    await expect(ledger.getByRole('link', { name: 'Open Ledger group' })).toBeVisible()
+    await capture(host, '16-private-ledger-host')
+    await ledger.getByRole('button', { name: 'Replace link' }).click()
+    await ledger.getByLabel('Ledger group ID').fill('7106')
+    await ledger.getByRole('button', { name: 'Save Ledger link' }).click()
+    await expect(ledger.getByRole('link', { name: 'Open Ledger group' })).toHaveAttribute('href', 'http://localhost:8000/groups/7106')
+
+    await hostButton('Share activity').click()
+    await expect(host.getByText('Activity link copied.')).toBeVisible()
+    const share = await host.evaluate(() => navigator.clipboard.readText())
+    expect(share).toBe(new URL('/#/discover/' + id, baseURL).href)
+    const guest = await signIn(guestContext, 'zhou', share)
+    const guestButton = (name: string) => guest.getByRole('button', { name, exact: true })
+    await expect(guest).toHaveURL(share)
+    await expect(guest.getByRole('heading', { name: title })).toBeVisible()
+    await expect(guest.getByText(place)).toBeVisible()
+    await expect(guestButton('Join')).toBeVisible()
+    await expect(guest.getByRole('link', { name: 'Add to calendar' })).toHaveCount(0)
+    await expect(guest.getByRole('region', { name: 'Private Ledger link' })).toHaveCount(0)
+    expect((await guest.request.get(`/api/activities/${id}/ledger`)).status()).toBe(403)
+    await capture(guest, '17-shared-activity-after-login')
+
+    await guestButton('Join').click()
+    await expect(guest.getByText('Registration confirmed.')).toBeVisible()
+    const calendar = guest.getByRole('link', { name: 'Add to calendar' })
+    const [download] = await Promise.all([guest.waitForEvent('download'), calendar.click()])
+    expect(download.suggestedFilename()).toMatch(/\.ics$/)
+    const event = await readFile((await download.path())!, 'utf-8')
+    expect(event).toContain('SUMMARY:' + title)
+    expect(event).toContain('LOCATION:North Sports Hall\\, Court 3')
+    expect(event.replaceAll('\r\n ', '')).toContain('URL:' + share)
+
+    await host.reload()
+    await hostButton('Edit activity').click()
+    const map = host.getByLabel('Map link (optional)')
+    await map.fill('https://maps.apple.com.example.test/')
+    await hostButton('Review changes').click()
+    await expect(map).toBeFocused()
+    expect(await map.evaluate((input: HTMLInputElement) => input.validationMessage)).toContain('Google Maps')
+    const mapUrl = 'https://www.google.com/maps/search/?api=1&query=North+Sports+Hall'
+    await map.fill(mapUrl)
+    await hostButton('Review changes').click()
+    await expect(host.getByText('Meeting map link', { exact: true })).toBeVisible()
+    await hostButton('Save and notify 1').click()
+    await expect(host.getByText('Activity updated. Notified 1 registered members.')).toBeVisible()
+    await guest.reload()
+    const openMap = guest.getByRole('link', { name: 'Open map' })
+    await expect(openMap).toHaveAttribute('href', mapUrl)
+    await expect(openMap).toHaveAttribute('target', '_blank')
+    await expect(calendar).toBeVisible()
+    await capture(guest, '18-registered-calendar-and-map')
+
+    await guestButton('View my activities').click()
+    const upcoming = guest.getByRole('region', { name: 'Upcoming' })
+    const history = guest.getByRole('region', { name: 'History' })
+    const activityCard = upcoming.getByRole('button', { name: new RegExp(title) })
+    await expect(activityCard.getByText('Schedule changed')).toBeVisible()
+    const joined = await (await guest.request.get('/api/activities?view=joined')).json() as {
+      title: string; starts: string; registration: string; cancelled: boolean; started: boolean
+    }[]
+    const isUpcoming = (item: typeof joined[number]) => item.registration === 'joined' && !item.cancelled && !item.started
+    const byStart = (a: typeof joined[number], b: typeof joined[number]) => Date.parse(a.starts) - Date.parse(b.starts)
+    expect(await upcoming.locator('.rs-card-title').allTextContents()).toEqual(
+      joined.filter(isUpcoming).sort(byStart).map(item => item.title))
+    expect(await history.locator('.rs-card-title').allTextContents()).toEqual(
+      joined.filter(item => !isUpcoming(item)).sort((a, b) => byStart(b, a)).map(item => item.title))
+    await capture(guest, '19-my-activities-schedule-unread')
+    await guest.getByRole('button', { name: /Activity Updates/ }).click()
+    const mapNotice = guest.getByRole('button', { name: /Community Badminton Practice.*Meeting map link changed/ })
+    await expect(mapNotice.getByText('Unread', { exact: true })).toBeVisible()
+    await mapNotice.click()
+    await expect(mapNotice.getByText('Read', { exact: true })).toBeVisible()
+    await guestButton('My Activities').click()
+    await expect(activityCard).toBeVisible()
+    await expect(activityCard.getByText('Schedule changed')).toHaveCount(0)
+    await activityCard.click()
+
+    await guest.getByLabel('Your question').fill('Can I borrow a racket?')
+    await guestButton('Post question').click()
+    const question = guest.getByRole('article', { name: 'Question from Zhou' })
+    await expect(question.getByText('Can I borrow a racket?')).toBeVisible()
+    await host.reload()
+    const hostQuestion = host.getByRole('article', { name: 'Question from Zhou' })
+    await expect(hostQuestion.getByRole('button', { name: 'Withdraw question' })).toHaveCount(0)
+    await hostQuestion.getByRole('button', { name: 'Reply', exact: true }).click()
+    await host.getByLabel('Your reply').fill('Yes, there are spare rackets at the desk.')
+    await hostButton('Post reply').click()
+    await expect(hostQuestion.getByRole('list', { name: 'Replies' })).toContainText('There are spare rackets', { ignoreCase: true })
+    await guest.reload()
+    await expect(question.getByText(/spare rackets/)).toBeVisible()
+    await question.getByRole('button', { name: 'Withdraw question' }).click()
+    await expect(question.getByText('Question withdrawn', { exact: true })).toBeVisible()
+    await expect(question.getByText('Can I borrow a racket?')).toHaveCount(0)
+    await expect(question.getByText(/spare rackets/)).toBeVisible()
+    await capture(guest, '20-withdrawn-question-retained-reply')
+    await guestButton('Cancel registration').click()
+    await guestButton('Confirm cancellation').click()
+    await expect(guest.getByText('Registration cancelled. Your spot is available again.')).toBeVisible()
+    await guest.getByRole('button', { name: 'My Activities', exact: true }).click()
+    await expect(history.getByRole('button', { name: new RegExp(title) })).toBeVisible()
+    await expect(activityCard).toHaveCount(0)
+    await ledger.getByRole('button', { name: 'Remove link' }).click()
+    await expect(ledger.getByRole('link', { name: 'Open Ledger group' })).toHaveCount(0)
+    await expect(ledger.getByText('Ledger link removed.')).toBeVisible()
+  } finally {
+    await Promise.all([hostContext.close(), guestContext.close()])
+  }
 })
