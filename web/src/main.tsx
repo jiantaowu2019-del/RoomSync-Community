@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
-import { Bell, CalendarDays, Compass } from 'lucide-react'
+import { Bell, CalendarDays, Compass, UsersRound } from 'lucide-react'
 import { ApiError, kindLabels, kinds, message, request, type Activity, type Draft, type EditResult,
-  type Member, type RegionState, type Review, type Update } from './api'
+  type FriendRelationship, type Member, type RegionState, type Review, type Update, type Visibility } from './api'
 import { CoordinationPanels } from './coordination'
 import { PrivateLedger, ShareActivity } from './attendance'
 import { RegionPicker, regionName } from './regions'
+import { AudiencePicker, FriendsPage } from './friends'
 import { ActivityForm, ActivityHeader, blankDraft, Button, Cards, Changes, Chip, Description, Facts, Filter,
   Heading, Hero, isClosed, labels, spots, time, toLocalInput, type FormDraft } from './views'
 import './prototype.css'
@@ -15,13 +16,15 @@ const nav = [
   { key: 'discover', label: 'Discover', Icon: Compass },
   { key: 'mine', label: 'My Activities', Icon: CalendarDays },
   { key: 'updates', label: 'Activity Updates', Icon: Bell },
+  { key: 'friends', label: 'Friends', Icon: UsersRound },
 ] as const
 type Section = typeof nav[number]['key']
-const tabs = ['Joined', 'Organized'] as const
+const tabs = ['Joined', 'Organized', 'Invited'] as const
+const activityViews = { Joined: 'joined', Organized: 'hosted', Invited: 'invited' }
 const categories = ['All', ...kinds] as const
 const readRoute = () => {
   const [section, id, target] = window.location.hash.replace(/^#\/?/, '').split('/')
-  const page: Section = section === 'mine' || section === 'updates' ? section : 'discover'
+  const page: Section = section === 'mine' || section === 'updates' || section === 'friends' ? section : 'discover'
   const question = Number(/^question-([1-9]\d*)$/.exec(target ?? '')?.[1])
   return { page, id: /^[a-z0-9]+$/.test(id ?? '') ? id : '',
     question: Number.isSafeInteger(question) ? question : undefined }
@@ -52,7 +55,7 @@ function Login({ onLogin }: { onLogin: (member: Member) => void }) {
     <form className="rs-panel rs-form" onSubmit={submit}>
       <label className="rs-field rs-wide">Demo account
         <select name="account" defaultValue="casey">
-          <option value="casey">Casey</option><option value="zhou">Zhou</option>
+          <option value="casey">Casey</option><option value="zhou">Zhou</option><option value="lin">Lin</option>
         </select>
       </label>
       <label className="rs-field rs-wide">Password<input name="password" type="password" autoComplete="current-password" required /></label>
@@ -87,6 +90,10 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
   const [stateId, setStateId] = useState('')
   const [countyId, setCountyId] = useState('')
   const [tab, setTab] = useState<typeof tabs[number]>('Joined')
+  const [friends, setFriends] = useState<FriendRelationship[]>()
+  const [friendError, setFriendError] = useState('')
+  const [visibility, setVisibility] = useState<Visibility>('public')
+  const [invitees, setInvitees] = useState<string[]>([])
   const [mode, setMode] = useState<'browse' | 'form' | 'preview' | 'review'>('browse')
   const [activity, setActivity] = useState<Activity | null>(null)
   const [list, setList] = useState<{ key: string; items: Activity[] }>()
@@ -144,13 +151,22 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
     request<RegionState[]>('regions').then(setRegions, error => setRegionError(message(error)))
   }, [])
 
+  useEffect(() => {
+    if (route.page !== 'friends' && !(mode === 'form' && !editTarget)) return
+    let live = true
+    setFriendError('')
+    request<FriendRelationship[]>('friends').then(items => { if (live) setFriends(items) },
+      error => { if (live) setFriendError(message(error)) })
+    return () => { live = false }
+  }, [route.page, mode, editTarget])
+
   const listKey = route.page === 'mine'
-    ? 'activities?view=' + (tab === 'Organized' ? 'hosted' : 'joined')
+    ? 'activities?view=' + activityViews[tab]
     : 'activities?view=discover' + (category === 'All' ? '' : '&kind=' + encodeURIComponent(category))
       + (stateId ? '&state_id=' + encodeURIComponent(stateId) : '')
       + (countyId ? '&county_id=' + encodeURIComponent(countyId) : '')
   useEffect(() => {
-    if (mode !== 'browse' || (!route.id && route.page === 'updates')) return
+    if (mode !== 'browse' || (!route.id && (route.page === 'updates' || route.page === 'friends'))) return
     let live = true
     const path = route.id ? 'activities/' + route.id : listKey
     request<Activity | Activity[]>(path).then(data => {
@@ -205,6 +221,8 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
       place: target.place, map_url: target.map_url, county_id: target.county_id,
       capacity: String(target.capacity), note: target.note } : blankDraft)
     setKey(crypto.randomUUID())
+    setVisibility('public')
+    setInvitees([])
     setError('')
     setNotice('')
     setConfirmation(undefined)
@@ -216,6 +234,11 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
     setDraft(draft)
     if (editTarget) void applyEdit(editTarget, draft, false)
     else {
+      if (visibility === 'invite_only' && !invitees.length) {
+        setError('Choose at least one accepted friend to invite.')
+        focusPage()
+        return
+      }
       setError('')
       setMode('preview')
       focusPage()
@@ -240,7 +263,9 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
 
   function publish(data: Draft) {
     return action(async () => {
-      const result = await request<Activity>('activities', 'POST', { ...data, key })
+      const result = await request<Activity>('activities', 'POST', {
+        ...data, key, visibility, invitees: visibility === 'invite_only' ? invitees : [],
+      })
       setActivity(result)
       setTab('Organized')
       move('mine', result.id)
@@ -274,6 +299,14 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
     })
   }
 
+  function declineInvitation(item: Activity) {
+    return action(async () => {
+      setActivity(await request<Activity>('activities/' + item.id + '/invitation/decline', 'POST'))
+      setNotice('Invitation declined.')
+      focusPage()
+    })
+  }
+
   function showUpdate(update: Update, fromDetail = false) {
     if (update.kind === 'schedule' && openUpdate === update.id && !fromDetail) {
       setOpenUpdate(undefined)
@@ -297,8 +330,9 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
   const changed = new Set(updates.filter(item => item.kind === 'schedule' && !item.read_at).map(item => item.activity_id))
   const unreadCount = updates.filter(item => !item.read_at).length
   const items = list?.key === listKey ? list.items : undefined
-  const upcoming = items?.filter(item => !isClosed(item) && item.registration !== 'withdrawn')
-  const historyItems = items?.filter(item => isClosed(item) || item.registration === 'withdrawn').reverse()
+  const isUpcoming = (item: Activity) => !isClosed(item) && item.registration !== 'withdrawn' && item.invitation !== 'declined'
+  const upcoming = items?.filter(isUpcoming)
+  const historyItems = items?.filter(item => !isUpcoming(item)).reverse()
   const spotlight = route.page === 'discover' && category === 'All' && !stateId && items?.[0]?.id === 'badminton' ? items[0] : undefined
   const backLabel = nav.find(entry => entry.key === route.page)?.label ?? 'Discover'
   const latest = active && updates.find(update => update.kind === 'schedule' && update.activity_id === active.id)
@@ -347,11 +381,14 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
         {mode === 'form' && <>
           {regionError && <p className="rs-error" role="alert">{regionError}</p>}
           <ActivityForm form={form} setForm={setForm} activity={editTarget} busy={busy}
-            regions={regions} submit={submit} back={() => move(route.page, route.id)} />
+            regions={regions} submit={submit} back={() => move(route.page, route.id)}
+            audience={!editTarget && <AudiencePicker visibility={visibility} onVisibility={setVisibility}
+              invitees={invitees} onInvitees={setInvitees} relationships={friends} error={friendError} />} />
         </>}
         {mode === 'preview' && draft && <>
           <Heading title="Publication preview">Review the time, location and spots members will see.</Heading>
-          <ActivityHeader item={draft} organizer={member.name} preview />
+          <ActivityHeader item={draft} organizer={member.name} visibility={visibility} preview />
+          {visibility === 'invite_only' && <p className="rs-invitation-preview">Invitees · {invitees.map(id => friends?.find(friend => friend.username === id)?.name ?? id).join(', ')}</p>}
           <div className="rs-detail-grid">
             <Facts item={draft} availability={`${draft.capacity} participant spots`} region={regionName(regions, draft.county_id)} />
             <section className="rs-panel rs-join" aria-label="Publication actions">
@@ -377,7 +414,7 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
         {mode === 'browse' && route.id && !active && !error && <p role="status">Loading activity…</p>}
         {mode === 'browse' && active && <>
           <Button style="rs-back" onClick={() => move(route.page)}>← Back to {backLabel}</Button>
-          <ActivityHeader item={active} organizer={active.organizer} />
+          <ActivityHeader item={active} organizer={active.organizer} visibility={active.visibility} />
           <div className="rs-detail-grid">
             <Facts item={active} region={active.region_name}
               availability={`${active.active_count} registered${isClosed(active) ? '' : ` · ${spots(active)} spots left`}`} />
@@ -391,8 +428,11 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
                 </> : joined ? <>
                   <Button disabled={busy} onClick={() => setConfirmation('registration')}>Cancel registration</Button>
                   <Button onClick={showMine}>View my activities</Button>
-                </> : spots(active) ? <Button style="rs-primary" disabled={busy} onClick={() => void registration(active, 'PUT')}>Join</Button>
+                </> : active.invitation === 'declined' ? <p>You declined this invitation.</p>
+                  : spots(active) ? <Button style="rs-primary" disabled={busy} onClick={() => void registration(active, 'PUT')}>Join</Button>
                   : <Button disabled>Full</Button>}
+              {active.invitation === 'invited' && !joined && !isClosed(active) &&
+                <Button disabled={busy} onClick={() => void declineInvitation(active)}>Decline invitation</Button>}
               {latest && <Button disabled={busy} onClick={() => void showUpdate(latest, true)}>View schedule changes</Button>}
               {joined && !active.cancelled && <>
                 <a className="rs-button" href={`/api/activities/${active.id}/calendar.ics`} download>Add to calendar</a>
@@ -451,6 +491,8 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
             </section>
           </> : !error && <p role="status">Loading activity…</p>}
         </>}
+        {mode === 'browse' && route.page === 'friends' && <FriendsPage
+          relationships={friends} onChange={setFriends} error={friendError} />}
         {mode === 'browse' && !route.id && route.page === 'updates' && <>
           <Heading title="Activity Updates">Updates for {member.name}</Heading>
           {updates.length ? <ul className="rs-update-list">{updates.map(update => <li key={update.id}>

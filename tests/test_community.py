@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
 from threading import Barrier
+from time import monotonic, sleep
 from uuid import uuid4
 
 import psycopg
@@ -323,7 +324,7 @@ def test_upgrade_preserves_legacy_activities_registrations_and_updates(isolated_
     with psycopg.connect(isolated_database) as db:
         initialize(db)
         initialize(db)
-        assert db.execute("SELECT * FROM activities").fetchone() == (*existing_activity, None, None)
+        assert db.execute("SELECT * FROM activities").fetchone() == (*existing_activity, None, None, "public")
         assert db.execute("SELECT * FROM registrations").fetchone() == existing_signup
         assert db.execute("SELECT id, revision, changes, reply_id FROM activity_updates ORDER BY id").fetchall() == existing_updates
         assert db.execute("SELECT * FROM update_recipients ORDER BY member_id").fetchall() == existing_receipts
@@ -461,3 +462,111 @@ def test_private_ledger_reference_uses_only_the_configured_origin(clients, monke
     assert host.delete(endpoint).json()["link"] is None
     assert host.get(endpoint).json()["link"] is None
     assert guest.get(path).json()["id"] == activity_id and guest.get(path).json()["registration"] == "joined"
+
+
+def test_friend_requests_use_exact_usernames_and_only_recipients_can_decide(clients):
+    host, guest, other = clients
+    assert host.get("/api/friends/find/Zhou").status_code == 404
+    assert host.get("/api/friends/find/zhou").json()["id"] == "zhou"
+    request = host.post("/api/friends/requests", json={"username": "zhou"}).json()[0]
+    assert request["status"] == "pending" and not request["incoming"]
+    assert host.post("/api/friends/requests", json={"username": "zhou"}).json()[0]["id"] == request["id"]
+    path = f"/api/friends/requests/{request['id']}"
+    assert host.patch(path, json={"status": "accepted"}).status_code == 404
+    assert other.patch(path, json={"status": "accepted"}).status_code == 404
+    assert guest.patch(path, json={"status": "accepted"}).json()[0]["status"] == "accepted"
+    assert guest.patch(path, json={"status": "declined"}).status_code == 409
+    other_request = other.post("/api/friends/requests", json={"username": "zhou"}).json()[0]
+    response = guest.patch(f"/api/friends/requests/{other_request['id']}", json={"status": "declined"})
+    assert response.json()[0]["status"] == "declined"
+    assert next(row for row in other.get("/api/friends").json() if row["id"] == other_request["id"])["status"] == "declined"
+
+
+def accept_friend(host, recipient, username):
+    row = next(item for item in host.post("/api/friends/requests", json={"username": username}).json()
+               if item["username"] == username)
+    response = recipient.patch(f"/api/friends/requests/{row['id']}", json={"status": "accepted"})
+    assert response.status_code == 200
+
+
+def test_private_activity_has_explicit_visibility_across_reads_and_actions(clients):
+    host, guest, other = clients
+    private = {"visibility": "invite_only", "invitees": ["zhou"]}
+    assert host.post("/api/activities", json={**draft(), **private, "key": str(uuid4())}).status_code == 422
+    accept_friend(host, guest, "zhou")
+    accept_friend(host, other, "lin")
+    body, path, key = publish(host, **private)
+    private_id = path.rsplit("/", 1)[-1]
+    repeated = host.post("/api/activities", json={**body, "key": key}).json()
+    assert repeated["id"] == private_id
+    assert host.get(path).json()["visibility"] == "invite_only"
+    assert host.get(path).json()["roster"] == []
+    assert guest.get(path).json()["invitation"] == "invited"
+    assert "roster" not in guest.get(path).json()
+    assert guest.get("/api/activities?view=invited").json()[0]["id"] == private_id
+    assert guest.get(path).json()["active_count"] == 0
+    _, public, _ = publish(host, title="Public control")
+    assert other.get(public).json()["visibility"] == "public"
+    assert other.put(public + "/registration").status_code == 200
+    for suffix in ("", "?state_id=us-ny", "?state_id=us-ny&county_id=us-ny-queens", "?view=invited", "?view=joined"):
+        assert all(item["id"] != private_id for item in other.get("/api/activities" + suffix).json())
+    assert other.get(path).status_code == 404
+    assert other.get(path).json() == {"detail": "Activity not found."}
+    assert other.get(path + "/coordination").status_code == 404
+    assert other.get(path + "/calendar.ics").status_code == 404
+    assert other.get(path + "/ledger").status_code == 404
+    assert other.put(path + "/registration").status_code == 404
+    assert other.delete(path + "/registration").status_code == 404
+    assert other.post(path + "/questions", json={"body": "Is there room?"}).status_code == 404
+    assert other.post(path + "/invitation/decline").status_code == 404
+    assert other.post(path + "/cancel").status_code == 404
+    assert other.put(path + "/pinned-note", json={"body": "Meet here."}).status_code == 404
+
+    assert guest.put(path + "/registration").json()["registration"] == "joined"
+    assert guest.get("/api/activities?view=invited").json() == []
+    assert guest.get(path).json()["active_count"] == 1
+    assert guest.post(path + "/invitation/decline").status_code == 409
+    edit = {key: value for key, value in body.items() if key not in ("visibility", "invitees")}
+    revision = host.get(path).json()["revision"]
+    assert host.patch(path, json={**edit, "place": "New entrance", "revision": revision, "confirm": True}).status_code == 200
+    [notice] = updates(guest)
+    assert notice["activity_id"] == private_id and notice["kind"] == "schedule"
+    assert updates(other) == []
+    assert other.put(f"/api/updates/{notice['id']}/read").status_code == 404
+    assert guest.delete(path + "/registration").json()["registration"] == "withdrawn"
+    assert guest.post(path + "/invitation/decline").json()["invitation"] == "declined"
+    assert guest.put(path + "/registration").status_code == 409
+    assert guest.get(path).status_code == 200
+
+
+def test_an_invitee_can_decline_without_using_a_spot(clients):
+    host, guest, _ = clients
+    accept_friend(host, guest, "zhou")
+    _, path, _ = publish(host, visibility="invite_only", invitees=["zhou"], capacity=1)
+    assert guest.post(path + "/invitation/decline").json()["invitation"] == "declined"
+    assert guest.post(path + "/invitation/decline").status_code == 200
+    assert guest.put(path + "/registration").status_code == 409
+    assert host.get(path).json()["active_count"] == 0
+    assert updates(guest) == []
+
+
+def test_signup_rechecks_an_invitation_declined_while_waiting(clients, isolated_database):
+    host, guest, _ = clients
+    accept_friend(host, guest, "zhou")
+    _, path, _ = publish(host, visibility="invite_only", invitees=["zhou"], capacity=1)
+    activity_id = path.rsplit("/", 1)[-1]
+    with ThreadPoolExecutor(max_workers=1) as workers, psycopg.connect(isolated_database) as db:
+        db.execute("SELECT id FROM activities WHERE id = %s FOR UPDATE", (activity_id,))
+        db.execute("UPDATE activity_invitations SET declined_at = now() WHERE activity_id = %s", (activity_id,))
+        blocker = db.info.backend_pid
+        joining = workers.submit(guest.put, path + "/registration")
+        deadline = monotonic() + 5
+        while monotonic() < deadline:
+            if db.execute("SELECT 1 FROM pg_locks WHERE NOT granted AND %s = ANY(pg_blocking_pids(pid))", (blocker,)).fetchone():
+                break
+            sleep(0.025)
+        else:
+            pytest.fail("Signup did not wait for the activity lock.")
+        db.commit()
+        assert joining.result(timeout=5).status_code == 409
+    assert host.get(path).json()["active_count"] == 0

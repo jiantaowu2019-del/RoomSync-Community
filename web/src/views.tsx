@@ -1,5 +1,6 @@
 import { useState, type FormEvent, type ReactNode } from 'react'
-import { isApprovedMapUrl, kindLabels, kinds, type Activity, type Change, type Draft, type Member, type RegionState } from './api'
+import { isApprovedMapUrl, kindLabels, kinds, type Activity, type Change, type Draft, type Member, type RegionState,
+  type Visibility } from './api'
 import { RegionPicker } from './regions'
 
 const dateLabel = new Intl.DateTimeFormat('en-US', {
@@ -28,9 +29,11 @@ export function Chip({ item, member }: { item: Activity; member: Member }) {
   if (item.cancelled) [label, tone] = ['Activity cancelled', 'cancelled']
   else if (isClosed(item)) [label, tone] = ['Registration closed', 'closed']
   else if (item.registration === 'joined') [label, tone] = ['Registered', 'joined']
+  else if (item.invitation === 'declined') [label, tone] = ['Invitation declined', 'cancelled']
   else if (host) label = spots(item) ? 'Organizer' : 'Organizer · Full'
   else if (!spots(item)) [label, tone] = ['Full', 'full']
   else if (item.registration === 'withdrawn') [label, tone] = ['Registration cancelled', 'cancelled']
+  else if (item.invitation === 'invited') label = 'Invited'
   return <span className="rs-chip" data-tone={tone}>{label}</span>
 }
 
@@ -76,10 +79,11 @@ export function Hero({ item, member, open }: { item: Activity; member: Member; o
   </article>
 }
 
-export function ActivityHeader({ item, organizer, preview = false }: {
-  item: Draft; organizer: string; preview?: boolean
+export function ActivityHeader({ item, organizer, preview = false, visibility = 'public' }: {
+  item: Draft; organizer: string; preview?: boolean; visibility?: Visibility
 }) {
-  return <div className="rs-detail-hero"><span className="rs-eyebrow">{kindLabels[item.kind]}</span>
+  return <div className="rs-detail-hero"><span className="rs-eyebrow">{kindLabels[item.kind]}
+    {visibility === 'invite_only' ? ' · Invite only' : ''}</span>
     {preview ? <h2>{item.title}</h2> : <h1>{item.title}</h1>}<p className="rs-muted">Hosted by {organizer}</p>
   </div>
 }
@@ -115,9 +119,9 @@ export const toLocalInput = (value: string) => {
 }
 export const blankDraft: FormDraft = { title: '', kind: '运动', starts: '', place: '', map_url: null, county_id: null, capacity: '', note: '' }
 
-export function ActivityForm({ form, setForm, activity, busy, submit, back, regions }: {
+export function ActivityForm({ form, setForm, activity, busy, submit, back, regions, audience }: {
   form: FormDraft; setForm: (draft: FormDraft) => void; activity: Activity | null;
-  busy: boolean; submit: (draft: Draft) => void; back: () => void; regions: RegionState[]
+  busy: boolean; submit: (draft: Draft) => void; back: () => void; regions: RegionState[]; audience?: ReactNode
 }) {
   const locked = !!activity?.active_count
   const [stateId, setStateId] = useState(activity?.state_id ?? regions.find(state =>
@@ -182,6 +186,7 @@ export function ActivityForm({ form, setForm, activity, busy, submit, back, regi
         <textarea name="note" maxLength={600} placeholder="Describe the activity or what to bring"
           value={form.note} onChange={e => set('note', e.target.value)} />
       </label>
+      {audience}
       <div className="rs-actions rs-wide">
         <Button type="submit" style="rs-primary" disabled={busy}>{locked ? 'Review changes' : activity ? 'Save changes' : 'Preview activity'}</Button>
         <Button disabled={busy} onClick={back}>Back</Button>

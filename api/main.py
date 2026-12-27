@@ -16,11 +16,12 @@ from psycopg.types.json import Jsonb
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 
 from .attendance import activity_calendar, configured_ledger_origin, https_map_url
+from .friends import find_member, friend_requests, respond_to_friend_request, send_friend_request, validate_invitees
 from .setup import DEFAULT_DSN
 
 app = FastAPI(title="RoomSync Community")
 SESSION = "roomsync_community_session"
-DEMO_PASSWORDS = {"casey": "Casey-local-v1", "zhou": "Zhou-local-v1"}
+DEMO_PASSWORDS = {"casey": "Casey-local-v1", "zhou": "Zhou-local-v1", "lin": "Lin-local-v1"}
 
 
 class Login(BaseModel):
@@ -59,6 +60,8 @@ class Draft(BaseModel):
 class Publication(Draft):
     key: UUID
     county_id: str = Field(min_length=1, max_length=80)
+    visibility: Literal["public", "invite_only"] = "public"
+    invitees: list[Annotated[str, Field(min_length=1, max_length=64)]] = Field(default_factory=list, max_length=100)
 
 
 class Edit(Draft):
@@ -74,6 +77,16 @@ class Content(BaseModel):
 class LedgerReference(BaseModel):
     model_config = ConfigDict(extra="forbid")
     group_id: int = Field(strict=True, ge=1, le=9007199254740991)
+
+
+class FriendRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    username: str = Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,63}$")
+
+
+class FriendDecision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    status: Literal["accepted", "declined"]
 
 
 def fail(code, detail):
@@ -167,15 +180,44 @@ def regions(db: Database, member: Member):
     """).fetchall()
 
 
-ACTIVITIES = """
+@app.get("/api/friends")
+def list_friends(db: Database, member: Member):
+    return friend_requests(db, member["id"])
+
+
+@app.get("/api/friends/find/{username}")
+def find_friend(username: str, db: Database, member: Member):
+    return find_member(db, username, member["id"])
+
+
+@app.post("/api/friends/requests", status_code=201)
+def request_friend(body: FriendRequest, db: Database, member: Member):
+    return send_friend_request(db, member["id"], body.username)
+
+
+@app.patch("/api/friends/requests/{request_id}")
+def decide_friend(request_id: int, body: FriendDecision, db: Database, member: Member):
+    return respond_to_friend_request(db, member["id"], request_id, body.status)
+
+
+ACTIVITY_VIEWER = """
+    CROSS JOIN (SELECT %s::text AS id) v
+    LEFT JOIN activity_invitations ai ON ai.activity_id = a.id AND ai.member_id = v.id
+"""
+ACTIVITY_ACCESS = "(a.visibility = 'public' OR a.organizer_id = v.id OR ai.member_id IS NOT NULL)"
+
+ACTIVITIES = f"""
     SELECT a.id, a.title, a.kind, a.starts, a.place, a.map_url, a.capacity, a.note, a.organizer_id,
            a.revision, a.cancelled_at IS NOT NULL AS cancelled,
            a.starts <= statement_timestamp() AS started, m.name AS organizer,
            seat_count.active_count, mine.registration, mine.last_cancelled_at,
-           a.county_id, c.state_id, c.name || ', ' || s.name AS region_name
+           a.county_id, c.state_id, c.name || ', ' || s.name AS region_name, a.visibility,
+           CASE WHEN ai.declined_at IS NOT NULL THEN 'declined'
+                WHEN ai.member_id IS NOT NULL THEN 'invited' END AS invitation
     FROM activities a JOIN members m ON m.id = a.organizer_id
     LEFT JOIN counties c ON c.id = a.county_id
     LEFT JOIN states s ON s.id = c.state_id
+    {ACTIVITY_VIEWER}
     CROSS JOIN LATERAL (
         SELECT count(*)::int AS active_count FROM registrations r
         WHERE r.activity_id = a.id AND r.cancelled_at IS NULL
@@ -184,13 +226,13 @@ ACTIVITIES = """
         SELECT CASE WHEN bool_or(r.cancelled_at IS NULL) THEN 'joined'
                     WHEN count(*) > 0 THEN 'withdrawn' END AS registration,
                max(r.cancelled_at) AS last_cancelled_at
-        FROM registrations r WHERE r.activity_id = a.id AND r.member_id = %s
+        FROM registrations r WHERE r.activity_id = a.id AND r.member_id = v.id
     ) mine
 """
 
 
 def activity_view(db, member_id, activity_id):
-    a = db.execute(ACTIVITIES + " WHERE a.id = %s", (member_id, activity_id)).fetchone()
+    a = db.execute(ACTIVITIES + f" WHERE a.id = %s AND {ACTIVITY_ACCESS}", (member_id, activity_id)).fetchone()
     if a is None:
         fail(404, "Activity not found.")
     if a["organizer_id"] == member_id:
@@ -203,18 +245,17 @@ def activity_view(db, member_id, activity_id):
 
 @app.get("/api/activities")
 def list_activities(db: Database, member: Member,
-                    view: Literal["discover", "joined", "hosted"] = "discover",
+                    view: Literal["discover", "joined", "hosted", "invited"] = "discover",
                     kind: Literal["运动", "桌游", "户外", "聚餐", "其他"] | None = None,
                     state_id: str | None = None, county_id: str | None = None):
     conditions = {
-        "discover": "a.cancelled_at IS NULL AND a.starts > statement_timestamp()",
+        "discover": "a.visibility = 'public' AND a.cancelled_at IS NULL AND a.starts > statement_timestamp()",
         "joined": "mine.registration IS NOT NULL",
-        "hosted": "a.organizer_id = %s",
+        "hosted": "a.organizer_id = v.id",
+        "invited": "ai.member_id IS NOT NULL AND (mine.registration IS NULL OR ai.declined_at IS NOT NULL)",
     }
-    query = ACTIVITIES + " WHERE " + conditions[view]
+    query = ACTIVITIES + f" WHERE {ACTIVITY_ACCESS} AND " + conditions[view]
     args = [member["id"]]
-    if view == "hosted":
-        args.append(member["id"])
     if kind:
         query += " AND a.kind = %s"
         args.append(kind)
@@ -235,7 +276,7 @@ def list_activities(db: Database, member: Member,
 @app.get("/api/activities/{activity_id}")
 def detail(activity_id: str, db: Database, member: Member):
     # Keep the organizer's count and roster on the same read snapshot.
-    db.execute("SELECT id FROM activities WHERE id = %s FOR SHARE", (activity_id,))
+    lock_activity(db, activity_id, member["id"], read=True)
     return activity_view(db, member["id"], activity_id)
 
 
@@ -250,12 +291,18 @@ def publish(body: Publication, db: Database, member: Member):
     if existing is None:
         future(body.starts)
         county_region(db, body.county_id)
+        validate_invitees(db, member["id"], body.invitees, body.visibility)
         existing = db.execute("""
-            INSERT INTO activities (id, organizer_id, title, kind, starts, place, map_url, capacity, note, publish_key, county_id)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            INSERT INTO activities (id, organizer_id, title, kind, starts, place, map_url, capacity, note,
+                                    publish_key, county_id, visibility)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             ON CONFLICT (publish_key) DO NOTHING RETURNING id, organizer_id
         """, (uuid4().hex, member["id"], body.title, body.kind, body.starts, body.place, body.map_url, body.capacity,
-              body.note, body.key, body.county_id)).fetchone()
+              body.note, body.key, body.county_id, body.visibility)).fetchone()
+        if existing is not None and body.invitees:
+            with db.cursor() as cursor:
+                cursor.executemany("INSERT INTO activity_invitations (activity_id, member_id) VALUES (%s, %s)",
+                                   [(existing["id"], username) for username in body.invitees])
         if existing is None:
             existing = db.execute("SELECT id, organizer_id FROM activities WHERE publish_key = %s",
                                   (body.key,)).fetchone()
@@ -264,11 +311,16 @@ def publish(body: Publication, db: Database, member: Member):
     return activity_view(db, member["id"], existing["id"])
 
 
-def lock_activity(db, activity_id, organizer=None):
-    activity = db.execute("SELECT * FROM activities WHERE id = %s FOR UPDATE", (activity_id,)).fetchone()
+def lock_activity(db, activity_id, member_id, *, organizer=False, read=False):
+    lock = "SHARE" if read else "UPDATE"
+    activity = db.execute(f"""
+        SELECT a.*
+        FROM activities a {ACTIVITY_VIEWER}
+        WHERE a.id = %s AND {ACTIVITY_ACCESS} FOR {lock} OF a
+    """, (member_id, activity_id)).fetchone()
     if activity is None:
         fail(404, "Activity not found.")
-    if organizer and organizer != activity["organizer_id"]:
+    if organizer and member_id != activity["organizer_id"]:
         fail(403, "Only the organizer can manage this activity.")
     return activity
 
@@ -286,10 +338,15 @@ def bump(db, activity_id):
 
 @app.put("/api/activities/{activity_id}/registration")
 def join(activity_id: str, db: Database, member: Member):
-    activity = lock_activity(db, activity_id)
+    activity = lock_activity(db, activity_id, member["id"])
     require_upcoming(activity)
     if activity["organizer_id"] == member["id"]:
         fail(403, "Organizers do not register for their own activities.")
+    if activity["visibility"] == "invite_only" and db.execute("""
+        SELECT 1 FROM activity_invitations
+        WHERE activity_id = %s AND member_id = %s AND declined_at IS NOT NULL
+    """, (activity_id, member["id"])).fetchone():
+        fail(409, "You declined this invitation.")
     registered = db.execute("""
         SELECT member_id FROM registrations WHERE activity_id = %s AND cancelled_at IS NULL
     """, (activity_id,)).fetchall()
@@ -304,7 +361,7 @@ def join(activity_id: str, db: Database, member: Member):
 
 @app.delete("/api/activities/{activity_id}/registration")
 def withdraw(activity_id: str, db: Database, member: Member):
-    activity = lock_activity(db, activity_id)
+    activity = lock_activity(db, activity_id, member["id"])
     require_upcoming(activity)
     changed = db.execute("""
         UPDATE registrations SET cancelled_at = clock_timestamp()
@@ -315,9 +372,28 @@ def withdraw(activity_id: str, db: Database, member: Member):
     return activity_view(db, member["id"], activity_id)
 
 
+@app.post("/api/activities/{activity_id}/invitation/decline")
+def decline_activity_invitation(activity_id: str, db: Database, member: Member):
+    activity = lock_activity(db, activity_id, member["id"])
+    invitation = db.execute("SELECT declined_at FROM activity_invitations WHERE activity_id = %s AND member_id = %s",
+                            (activity_id, member["id"])).fetchone()
+    if invitation is None:
+        fail(404, "Activity not found.")
+    if not invitation["declined_at"]:
+        require_upcoming(activity)
+        if db.execute("""
+            SELECT 1 FROM registrations WHERE activity_id = %s AND member_id = %s AND cancelled_at IS NULL
+        """, (activity_id, member["id"])).fetchone():
+            fail(409, "Cancel your registration before declining this invitation.")
+        db.execute("""
+            UPDATE activity_invitations SET declined_at = clock_timestamp() WHERE activity_id = %s AND member_id = %s
+        """, (activity_id, member["id"]))
+    return activity_view(db, member["id"], activity_id)
+
+
 @app.post("/api/activities/{activity_id}/cancel")
 def cancel(activity_id: str, db: Database, member: Member):
-    activity = lock_activity(db, activity_id, member["id"])
+    activity = lock_activity(db, activity_id, member["id"], organizer=True)
     if not activity["cancelled_at"]:
         require_upcoming(activity)
         db.execute("""
@@ -328,7 +404,7 @@ def cancel(activity_id: str, db: Database, member: Member):
 
 @app.patch("/api/activities/{activity_id}")
 def edit(activity_id: str, body: Edit, db: Database, member: Member):
-    activity = lock_activity(db, activity_id, member["id"])
+    activity = lock_activity(db, activity_id, member["id"], organizer=True)
     require_upcoming(activity)
     if body.revision != activity["revision"]:
         fail(409, "The activity or its registrations have changed. Reload the activity and review your changes.")
@@ -373,7 +449,7 @@ def edit(activity_id: str, body: Edit, db: Database, member: Member):
 
 @app.get("/api/activities/{activity_id}/calendar.ics")
 def calendar_download(activity_id: str, request: Request, db: Database, member: Member):
-    db.execute("SELECT id FROM activities WHERE id = %s FOR SHARE", (activity_id,))
+    lock_activity(db, activity_id, member["id"], read=True)
     activity = activity_view(db, member["id"], activity_id)
     if activity["registration"] != "joined" or activity["cancelled"]:
         fail(403, "An active registration is needed to export this activity.")
@@ -395,18 +471,14 @@ def ledger_reference(db, activity_id, origin):
 
 @app.get("/api/activities/{activity_id}/ledger")
 def get_ledger_reference(activity_id: str, db: Database, member: Member):
-    activity = db.execute("SELECT organizer_id FROM activities WHERE id = %s", (activity_id,)).fetchone()
-    if activity is None:
-        fail(404, "Activity not found.")
-    if activity["organizer_id"] != member["id"]:
-        fail(403, "Only the organizer can manage this activity.")
+    lock_activity(db, activity_id, member["id"], organizer=True, read=True)
     origin = configured_ledger_origin(os.environ.get("ROOMSYNC_LEDGER_ORIGIN", ""))
     return ledger_reference(db, activity_id, origin)
 
 
 @app.put("/api/activities/{activity_id}/ledger")
 def save_ledger_reference(activity_id: str, reference: LedgerReference, db: Database, member: Member):
-    lock_activity(db, activity_id, member["id"])
+    lock_activity(db, activity_id, member["id"], organizer=True)
     origin = configured_ledger_origin(os.environ.get("ROOMSYNC_LEDGER_ORIGIN", ""))
     if origin is None:
         fail(409, "Configure the Ledger origin before linking a group.")
@@ -419,7 +491,7 @@ def save_ledger_reference(activity_id: str, reference: LedgerReference, db: Data
 
 @app.delete("/api/activities/{activity_id}/ledger")
 def remove_ledger_reference(activity_id: str, db: Database, member: Member):
-    lock_activity(db, activity_id, member["id"])
+    lock_activity(db, activity_id, member["id"], organizer=True)
     db.execute("DELETE FROM activity_ledger_links WHERE activity_id = %s", (activity_id,))
     return ledger_reference(db, activity_id, configured_ledger_origin(os.environ.get("ROOMSYNC_LEDGER_ORIGIN", "")))
 
@@ -464,14 +536,13 @@ def validate_content(body, limit):
 
 @app.get("/api/activities/{activity_id}/coordination")
 def get_coordination(activity_id: str, db: Database, member: Member):
-    if db.execute("SELECT id FROM activities WHERE id = %s FOR SHARE", (activity_id,)).fetchone() is None:
-        fail(404, "Activity not found.")
+    lock_activity(db, activity_id, member["id"], read=True)
     return coordination_view(db, activity_id, member["id"])
 
 
 @app.put("/api/activities/{activity_id}/pinned-note")
 def save_pinned_note(activity_id: str, content: Content, db: Database, member: Member):
-    require_coordination_open(lock_activity(db, activity_id, member["id"]))
+    require_coordination_open(lock_activity(db, activity_id, member["id"], organizer=True))
     validate_content(content.body, 600)
     db.execute("""
         INSERT INTO activity_pinned_notes (activity_id, body) VALUES (%s, %s)
@@ -482,14 +553,14 @@ def save_pinned_note(activity_id: str, content: Content, db: Database, member: M
 
 @app.delete("/api/activities/{activity_id}/pinned-note")
 def remove_pinned_note(activity_id: str, db: Database, member: Member):
-    require_coordination_open(lock_activity(db, activity_id, member["id"]))
+    require_coordination_open(lock_activity(db, activity_id, member["id"], organizer=True))
     db.execute("DELETE FROM activity_pinned_notes WHERE activity_id = %s", (activity_id,))
     return coordination_view(db, activity_id, member["id"])
 
 
 @app.post("/api/activities/{activity_id}/questions", status_code=201)
 def ask_question(activity_id: str, content: Content, db: Database, member: Member):
-    require_coordination_open(lock_activity(db, activity_id))
+    require_coordination_open(lock_activity(db, activity_id, member["id"]))
     validate_content(content.body, 1200)
     db.execute("INSERT INTO activity_questions (activity_id, author_id, body) VALUES (%s, %s, %s)",
                (activity_id, member["id"], content.body))
@@ -498,7 +569,7 @@ def ask_question(activity_id: str, content: Content, db: Database, member: Membe
 
 @app.post("/api/activities/{activity_id}/questions/{question_id}/replies", status_code=201)
 def reply_to_question(activity_id: str, question_id: int, content: Content, db: Database, member: Member):
-    activity = lock_activity(db, activity_id)
+    activity = lock_activity(db, activity_id, member["id"])
     require_coordination_open(activity)
     validate_content(content.body, 1200)
     question = db.execute("SELECT author_id, withdrawn_at FROM activity_questions WHERE id = %s AND activity_id = %s",
@@ -539,7 +610,7 @@ def withdraw_post(db, activity_id, member_id, table, post_id):
 
 @app.delete("/api/activities/{activity_id}/questions/{question_id}")
 def withdraw_question(activity_id: str, question_id: int, db: Database, member: Member):
-    require_coordination_open(lock_activity(db, activity_id))
+    require_coordination_open(lock_activity(db, activity_id, member["id"]))
     if not db.execute("SELECT 1 FROM activity_questions WHERE id = %s AND activity_id = %s",
                       (question_id, activity_id)).fetchone():
         fail(404, "Question not found in this activity.")
@@ -548,7 +619,7 @@ def withdraw_question(activity_id: str, question_id: int, db: Database, member: 
 
 @app.delete("/api/activities/{activity_id}/questions/{question_id}/replies/{reply_id}")
 def withdraw_reply(activity_id: str, question_id: int, reply_id: int, db: Database, member: Member):
-    require_coordination_open(lock_activity(db, activity_id))
+    require_coordination_open(lock_activity(db, activity_id, member["id"]))
     if not db.execute("""
         SELECT 1 FROM activity_replies r JOIN activity_questions q ON q.id = r.question_id
         WHERE r.id = %s AND q.id = %s AND q.activity_id = %s
@@ -559,22 +630,26 @@ def withdraw_reply(activity_id: str, question_id: int, reply_id: int, db: Databa
 
 @app.get("/api/updates")
 def list_updates(db: Database, member: Member):
-    return db.execute("""
+    return db.execute(f"""
         SELECT u.id, u.activity_id, u.title, u.changes, r.read_at, reply.question_id,
                reply.withdrawn_at IS NOT NULL AS reply_withdrawn,
                CASE WHEN u.reply_id IS NULL THEN 'schedule' ELSE 'reply' END AS kind
         FROM activity_updates u JOIN update_recipients r ON r.update_id = u.id
+        JOIN activities a ON a.id = u.activity_id
+        {ACTIVITY_VIEWER}
         LEFT JOIN activity_replies reply ON reply.id = u.reply_id
-        WHERE r.member_id = %s ORDER BY u.id DESC
+        WHERE r.member_id = v.id AND {ACTIVITY_ACCESS} ORDER BY u.id DESC
     """, (member["id"],)).fetchall()
 
 
 @app.put("/api/updates/{update_id}/read")
 def read_update(update_id: int, db: Database, member: Member):
-    row = db.execute("""
-        UPDATE update_recipients SET read_at = coalesce(read_at, clock_timestamp())
-        WHERE update_id = %s AND member_id = %s RETURNING read_at
-    """, (update_id, member["id"])).fetchone()
+    row = db.execute(f"""
+        UPDATE update_recipients r SET read_at = coalesce(r.read_at, clock_timestamp())
+        FROM activity_updates u JOIN activities a ON a.id = u.activity_id {ACTIVITY_VIEWER}
+        WHERE u.id = %s AND r.update_id = u.id AND r.member_id = v.id AND {ACTIVITY_ACCESS}
+        RETURNING r.read_at
+    """, (member["id"], update_id)).fetchone()
     if row is None:
         fail(404, "Activity update not found.")
     return row

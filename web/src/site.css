@@ -32,6 +32,13 @@ body { margin: 0; }
 #rs-activity-concept .rs-update > span:first-child { min-width: 0; overflow-wrap: anywhere; }
 #rs-activity-concept .rs-map-link { display: block; width: fit-content; color: var(--rs-accent); }
 #rs-activity-concept .rs-region-filter { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-bottom: 10px; }
+#rs-activity-concept .rs-friends-section { display: grid; gap: 10px; max-width: 660px; margin-bottom: 10px; }
+#rs-activity-concept .rs-friend-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; }
+#rs-activity-concept .rs-friends-list { display: grid; gap: 8px; list-style: none; padding: 0; margin: 0; }
+#rs-activity-concept .rs-friends-list li { padding-bottom: 8px; border-bottom: 1px solid var(--rs-line); }
+#rs-activity-concept .rs-invitees { display: grid; gap: 6px; min-width: 0; border: 1px solid var(--rs-line); border-radius: 8px; }
+#rs-activity-concept .rs-invitees input { width: auto; margin-right: 8px; accent-color: var(--rs-accent); }
+#rs-activity-concept .rs-invitation-preview { margin-top: 8px; }
 #rs-activity-concept .rs-private-ledger { display: grid; gap: 8px; }
 #rs-activity-concept .rs-private-ledger p { margin: 0; }
 #rs-activity-concept .rs-replies .rs-button { margin-top: 6px; }

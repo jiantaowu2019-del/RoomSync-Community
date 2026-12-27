@@ -4,6 +4,8 @@ export const kindLabels: Record<Kind, string> = {
   '运动': 'Sports', '桌游': 'Board games', '户外': 'Outdoors', '聚餐': 'Food', '其他': 'Other',
 }
 export type Member = { id: string; name: string }
+export type FriendRelationship = { id: number; username: string; name: string; status: 'pending' | 'accepted' | 'declined'; incoming: boolean }
+export type Visibility = 'public' | 'invite_only'
 export type RegionState = { id: string; name: string; counties: { id: string; name: string }[] }
 export type Draft = {
   title: string
@@ -27,6 +29,8 @@ export type Activity = Draft & {
   last_cancelled_at: string | null
   state_id: string | null
   region_name: string | null
+  visibility: Visibility
+  invitation: 'invited' | 'declined' | null
   roster?: { name: string }[]
 }
 export type Change = { field: 'starts' | 'place'; before: string; after: string }
