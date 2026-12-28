@@ -982,3 +982,89 @@ def test_inbox_derives_pending_state_and_leaks_no_private_counts(clients):
     assert friend.get(path).json()["registration"] == "joined"
     assert other.get(path).status_code == other.put(path + "/registration").status_code == 404
     assert other.get("/api/inbox").json() == baseline
+
+
+def reviewer_account(isolated_database):
+    reviewer = TestClient(app)
+    assert reviewer.post("/api/accounts", json=account_payload("reviewer-fixture")).status_code == 201
+    with psycopg.connect(isolated_database) as db:
+        db.execute("INSERT INTO community_reviewers (member_id) VALUES ('reviewer-fixture')")
+    return reviewer
+
+
+def test_reply_reports_are_private_grouped_and_do_not_restore_author_withdrawals(clients, isolated_database):
+    host, reporter, reply_author = clients
+    reviewer = reviewer_account(isolated_database)
+    post = host.post("/api/local-posts", json={"body": "Open badminton meetup", "county_id": "us-ny-queens"}).json()
+    path = "/api/local-posts/" + post["id"]
+    text = "Unsolicited raffle example"
+    [reply] = reply_author.post(path + "/replies", json={"body": text}).json()["replies"]
+    target = {"post_id": post["id"], "reply_id": reply["id"]}
+    draft_report = {**target, "reason": "spam", "note": "Private context from Zhou"}
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        receipts = list(pool.map(lambda _: reporter.post("/api/reports", json=draft_report), range(2)))
+    assert all(receipt.status_code == 201 for receipt in receipts)
+    assert receipts[0].json() == receipts[1].json()
+    assert host.post("/api/reports", json={**draft_report, "note": "Private context from Casey"}).status_code == 201
+    assert reporter.get("/api/reports").json()["reports"] == [receipts[0].json()]
+    assert reply_author.get("/api/reports").json() == {"reports": [], "can_review": False}
+    hide = {**target, "action": "hide", "reason": "Unsolicited sale."}
+    for account in (reporter, reply_author, host):
+        assert account.get("/api/moderation/reports").status_code == 403
+        assert account.post("/api/moderation/decisions", json=hide).status_code == 403
+    [group] = reviewer.get("/api/moderation/reports").json()
+    assert group["body"] == text and group["pending"] == 2
+    assert {item["reporter"] for item in group["reports"]} == {"Zhou", "Casey"}
+    assert reviewer.post("/api/moderation/decisions", json=hide).status_code == 201
+    assert reviewer.post("/api/moderation/decisions", json=hide).status_code == 409
+    assert reporter.post("/api/reports", json=draft_report).json()["status"] == "reviewed"
+    assert reply_author.post("/api/reports", json=draft_report).status_code == 409
+    for account in (reply_author, reporter, host, reviewer):
+        response = account.get(path).json()
+        [hidden] = response["replies"]
+        assert hidden["hidden"] and hidden["body"] is None
+        assert text not in str(response) and draft_report["note"] not in str(response)
+    inbox = host.get("/api/inbox").json()
+    [notice] = inbox["updates"]
+    assert notice["reply_hidden"] and notice["author"] is None and text not in str(inbox)
+    assert host.put(f"/api/inbox/local-replies/{reply['id']}/read").status_code == 200
+    assert reply_author.delete(f"{path}/replies/{reply['id']}").status_code == 200
+    restore = {**target, "action": "restore", "reason": "Correcting the moderation decision."}
+    assert reviewer.post("/api/moderation/decisions", json=restore).status_code == 201
+    [withdrawn] = reporter.get(path).json()["replies"]
+    assert withdrawn["withdrawn"] and not withdrawn["hidden"] and withdrawn["body"] is None
+    [final] = reviewer.get("/api/moderation/reports").json()
+    assert [item["action"] for item in final["decisions"]] == ["hide", "restore"]
+    assert all(item["actor"] == "Local Test Member" for item in final["decisions"])
+
+
+def test_hide_and_restore_linked_post_preserves_activity_and_reports_on_withdrawn_content_can_close(clients, isolated_database):
+    host, reporter, outsider = clients
+    reviewer = reviewer_account(isolated_database)
+    post = host.post("/api/local-posts", json={"body": "Demo sensitive text", "county_id": "us-ny-queens"}).json()
+    path = "/api/local-posts/" + post["id"]
+    _, activity, _ = publish(host, source_post_id=post["id"], capacity=4)
+    assert reporter.put(activity + "/registration").status_code == 200
+    original = host.get(activity).json()
+    target = {"post_id": post["id"]}
+    assert reporter.post("/api/reports", json={**target, "reason": "other"}).status_code == 201
+    assert reviewer.post("/api/moderation/decisions", json={**target, "action": "hide", "reason": "Temporary review."}).status_code == 201
+    feed = outsider.get("/api/local-posts?county_id=us-ny-queens").json()
+    [masked] = feed
+    assert masked["hidden"] and masked["body"] is None and masked["activity_id"] == original["id"]
+    assert outsider.get(path).json()["body"] is None
+    assert host.get(activity).json() == original
+    assert outsider.get(activity).status_code == 200
+    assert reviewer.post("/api/moderation/decisions", json={**target, "action": "restore", "reason": "Reviewed context."}).status_code == 201
+    assert outsider.get(path).json()["body"] == post["body"]
+    assert host.get(activity).json() == original
+    assert reporter.get(activity).json()["registration"] == "joined"
+    assert outsider.put(activity + "/registration").json()["registration"] == "joined"
+
+    [reply] = host.post(path + "/replies", json={"body": "Harmless warm-up reminder"}).json()["replies"]
+    reply_target = {**target, "reply_id": reply["id"]}
+    assert reporter.post("/api/reports", json={**reply_target, "reason": "other"}).status_code == 201
+    assert host.delete(f"{path}/replies/{reply['id']}").status_code == 200
+    assert reviewer.post("/api/moderation/decisions", json={**reply_target, "action": "hide", "reason": "Review."}).status_code == 409
+    assert reviewer.post("/api/moderation/decisions", json={**reply_target, "action": "dismiss", "reason": "Already withdrawn."}).status_code == 201
+    assert {item["status"] for item in reporter.get("/api/reports").json()["reports"]} == {"reviewed"}

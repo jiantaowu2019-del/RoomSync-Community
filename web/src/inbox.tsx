@@ -7,6 +7,7 @@ export const inboxKey = (item: InboxTask | InboxUpdate) => `${item.kind}-${item.
 function updateLabel(update: InboxUpdate) {
   if (update.kind === 'schedule') return update.changes.map(change => labels[change.field]).join(' and ') + ' changed'
   if (update.reply_withdrawn) return 'Reply withdrawn'
+  if (update.kind === 'local_reply' && update.reply_hidden) return 'Reply unavailable'
   return update.kind === 'reply' ? 'Reply to your question' : 'Reply to your local post'
 }
 
@@ -44,7 +45,7 @@ export function InboxView({ data, busy, failed, returnKey, openUpdate, onTask, o
             disabled={busy} onClick={() => onUpdate(update)}
             aria-expanded={update.kind === 'schedule' ? openUpdate === update.id : undefined}
             aria-controls={update.kind === 'schedule' ? `rs-update-${update.id}` : undefined}>
-            <span><strong>{update.kind === 'local_reply' ? update.author : update.title}</strong>
+            <span><strong>{update.kind === 'local_reply' ? update.author ?? 'Local post reply' : update.title}</strong>
               <span className="rs-card-meta">{updateLabel(update)}</span>
             </span>
             <span className={update.read_at ? 'rs-chip' : 'rs-inbox-count'}>{update.read_at ? 'Read' : 'Unread'}</span>

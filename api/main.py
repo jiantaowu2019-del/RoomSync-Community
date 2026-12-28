@@ -21,6 +21,7 @@ from .attendance import activity_calendar, configured_ledger_origin, https_map_u
 from .discussion import validate_content, withdraw_content
 from .friends import find_member, friend_requests, respond_to_friend_request, send_friend_request, validate_invitees
 from .local_posts import POSTS, lock_post, post_view
+from .moderation import DecisionDraft, ReportDraft, decide, file_report, is_reviewer, own_reports, queue, require_reviewer
 from .setup import DEFAULT_DSN
 
 app = FastAPI(title="RoomSync Community")
@@ -299,6 +300,8 @@ def reply_to_local_post(post_id: str, body: Content, db: Database, member: Membe
         return post_view(db, member["id"], post_id)
     if post["withdrawn_at"]:
         fail(409, "This post has been withdrawn.")
+    if post["moderation_hidden"]:
+        fail(409, "This post is unavailable for new replies.")
     validate_content(body.body, 1200)
     reply = db.execute("""
         INSERT INTO local_post_replies (post_id, author_id, body, request_key)
@@ -324,6 +327,28 @@ def withdraw_local_reply(post_id: str, reply_id: int, db: Database, member: Memb
         fail(404, "Reply not found on this local post.")
     withdraw_content(db, member["id"], "local_post_replies", reply_id)
     return post_view(db, member["id"], post_id)
+
+
+@app.get("/api/reports")
+def report_status(db: Database, member: Member):
+    return {"reports": own_reports(db, member["id"]), "can_review": is_reviewer(db, member["id"])}
+
+
+@app.post("/api/reports", status_code=201)
+def submit_report(body: ReportDraft, db: Database, member: Member):
+    return file_report(db, member["id"], body)
+
+
+@app.get("/api/moderation/reports")
+def review_queue(db: Database, member: Member):
+    require_reviewer(db, member["id"])
+    return queue(db)
+
+
+@app.post("/api/moderation/decisions", status_code=201)
+def review_decision(body: DecisionDraft, db: Database, member: Member):
+    require_reviewer(db, member["id"])
+    return decide(db, member["id"], body)
 
 
 @app.get("/api/friends")
@@ -440,6 +465,8 @@ def publish(body: Publication, db: Database, member: Member):
                 fail(409, "This post already has a published activity.")
             if source["withdrawn_at"]:
                 fail(409, "This post has been withdrawn.")
+            if source["moderation_hidden"]:
+                fail(409, "This post is unavailable for publishing an activity.")
             if body.visibility != "public" or body.county_id != source["county_id"]:
                 fail(422, "Publish a public activity in the post's county.")
         future(body.starts)
@@ -802,8 +829,9 @@ def inbox(db: Database, member: Member):
                 AND a.cancelled_at IS NULL AND a.starts > statement_timestamp()
                 AND NOT EXISTS (SELECT 1 FROM registrations r WHERE r.activity_id = a.id AND r.member_id = v.id)
         ), activity_notices AS ({ACTIVITY_UPDATES}), local_notices AS (
-            SELECT 'local_reply' AS kind, r.id, p.id AS post_id, m.name AS author, n.read_at,
-                   r.created_at, r.withdrawn_at IS NOT NULL AS reply_withdrawn
+            SELECT 'local_reply' AS kind, r.id, p.id AS post_id,
+                   CASE WHEN NOT r.moderation_hidden THEN m.name END AS author, n.read_at,
+                   r.created_at, r.withdrawn_at IS NOT NULL AS reply_withdrawn, r.moderation_hidden AS reply_hidden
             FROM local_reply_updates n JOIN local_post_replies r ON r.id = n.reply_id
             JOIN local_posts p ON p.id = r.post_id JOIN members m ON m.id = r.author_id, viewer v
             WHERE p.author_id = v.id AND r.author_id <> v.id

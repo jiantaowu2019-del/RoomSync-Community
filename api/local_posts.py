@@ -2,7 +2,8 @@ from fastapi import HTTPException
 
 
 POSTS = """
-    SELECT p.id, p.body, p.created_at, p.withdrawn_at IS NOT NULL AS withdrawn,
+    SELECT p.id, CASE WHEN NOT p.moderation_hidden THEN p.body END AS body,
+           p.created_at, p.withdrawn_at IS NOT NULL AS withdrawn, p.moderation_hidden AS hidden,
            p.author_id = v.id AS is_author, m.name AS author, p.county_id, c.state_id,
            c.name || ', ' || s.name AS region_name, a.id AS activity_id,
            CASE WHEN p.author_id = v.id AND p.withdrawn_at IS NULL
@@ -31,7 +32,8 @@ def post_view(db, member_id, post_id):
     if post is None:
         raise HTTPException(404, "Local post not found.")
     post["replies"] = db.execute("""
-        SELECT r.id, r.body, r.created_at, r.withdrawn_at IS NOT NULL AS withdrawn, m.name AS author,
+        SELECT r.id, CASE WHEN NOT r.moderation_hidden THEN r.body END AS body,
+               r.created_at, r.withdrawn_at IS NOT NULL AS withdrawn, r.moderation_hidden AS hidden, m.name AS author,
                CASE WHEN r.author_id = %s AND r.withdrawn_at IS NULL
                     AND statement_timestamp() < r.created_at + interval '120 seconds'
                     THEN r.created_at + interval '120 seconds' END AS withdraw_until

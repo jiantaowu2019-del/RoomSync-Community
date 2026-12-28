@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { Bell, CalendarDays, Compass, UsersRound } from 'lucide-react'
+import { Bell, CalendarDays, Compass, Flag, UsersRound } from 'lucide-react'
 import { ApiError, kindLabels, kinds, message, request, type Activity, type Draft, type EditResult,
   type CountyPreference, type FriendRelationship, type LocalPost, type Member, type RegionState,
   type Inbox, type InboxTask, type InboxUpdate, type Review, type Update, type Visibility } from './api'
@@ -10,6 +10,7 @@ import { PrivateLedger, ShareActivity } from './attendance'
 import { RegionPicker, regionName } from './regions'
 import { AudiencePicker, FriendsPage } from './friends'
 import { LocalPostDetail, LocalPosts } from './localPosts'
+import { MyReports, ReviewQueue } from './reports'
 import { AccountInvite, AuthEntry, SignedInInvitation, finishRegistration, readAccountInvitation } from './accounts'
 import { ActivityForm, ActivityHeader, blankDraft, Button, Cards, Changes, Chip, Description, Facts, Filter,
   Heading, Hero, isClosed, spots, time, toLocalInput, type FormDraft } from './views'
@@ -21,6 +22,7 @@ const nav = [
   { key: 'mine', label: 'My Activities', Icon: CalendarDays },
   { key: 'updates', label: 'Inbox', Icon: Bell },
   { key: 'friends', label: 'Friends', Icon: UsersRound },
+  { key: 'reports', label: 'Reports', Icon: Flag },
 ] as const
 type Section = typeof nav[number]['key'] | 'posts'
 const tabs = ['Joined', 'Organized', 'Invited'] as const
@@ -30,7 +32,8 @@ const categories = ['All', ...kinds] as const
 const readRoute = () => {
   const [path, query] = window.location.hash.replace(/^#\/?/, '').split('?', 2)
   const [section, id, target] = path.split('/')
-  const page: Section = section === 'inbox' ? 'updates' : section === 'mine' || section === 'updates' || section === 'friends' || section === 'posts'
+  const page: Section = section === 'inbox' ? 'updates' : section === 'mine' || section === 'updates'
+    || section === 'friends' || section === 'posts' || section === 'reports'
     ? section : 'discover'
   const question = Number(/^question-([1-9]\d*)$/.exec(target ?? '')?.[1])
   const params = new URLSearchParams(query)
@@ -190,7 +193,8 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
       + (stateId ? '&state_id=' + encodeURIComponent(stateId) : '')
       + (countyId ? '&county_id=' + encodeURIComponent(countyId) : '')
   useEffect(() => {
-    if (mode !== 'browse' || route.page === 'posts' || (!route.id && (route.page === 'updates' || route.page === 'friends'))) return
+    if (mode !== 'browse' || route.page === 'posts' || route.page === 'reports'
+      || (!route.id && (route.page === 'updates' || route.page === 'friends'))) return
     let live = true
     const path = route.id ? 'activities/' + route.id : listKey
     request<Activity | Activity[]>(path).then(data => {
@@ -384,7 +388,8 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
     else move('friends', '', undefined, tab, { fromInbox: true, friendTarget: 'friend-request-' + item.id })
   }
 
-  const active = route.page !== 'posts' && activity?.id === route.id ? activity : null
+  const isActivityRoute = route.page !== 'posts' && route.page !== 'reports'
+  const active = isActivityRoute && activity?.id === route.id ? activity : null
   const updates = inbox?.updates ?? []
   const unreadSchedules = new Map<string, Update>()
   for (const update of updates) {
@@ -486,7 +491,7 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
             </div>
           </section>
         </>}
-        {mode === 'browse' && route.page !== 'posts' && route.id && !active && !error && <p role="status">Loading activity…</p>}
+        {mode === 'browse' && isActivityRoute && route.id && !active && !error && <p role="status">Loading activity…</p>}
         {mode === 'browse' && active && <>
           <Button style="rs-back" onClick={() => move(route.page)}>← Back to {backLabel}</Button>
           <ActivityHeader item={active} organizer={active.organizer} visibility={active.visibility} />
@@ -596,6 +601,7 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
           <FriendsPage relationships={friends} focusRequest={route.friendTarget}
             onChange={items => { setFriends(items); setRefresh(value => value + 1) }} error={friendError} />
         </>}
+        {mode === 'browse' && route.page === 'reports' && (route.id === 'queue' ? <ReviewQueue /> : <MyReports />)}
         {mode === 'browse' && !route.id && route.page === 'updates' && <>
           {inboxError && <div className="rs-error rs-feedback" role="alert">{inboxError}
             <Button onClick={() => setRefresh(value => value + 1)}>Retry Inbox</Button></div>}

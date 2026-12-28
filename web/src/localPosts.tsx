@@ -2,7 +2,10 @@ import { useEffect, useRef, useState } from 'react'
 import { message, request, type LocalPost, type LocalThread, type RegionState } from './api'
 import { canWithdraw, ContentEditor, PostHeader, useWithdrawalClock } from './coordination'
 import { RegionPicker } from './regions'
+import { ReportControl } from './reports'
 import { Button, Heading, time } from './views'
+
+const unavailableText = (kind: 'Post' | 'Reply', withdrawn: boolean) => kind + (withdrawn ? ' withdrawn' : ' unavailable')
 
 export function LocalPosts({ states, state, county, open }: {
   states: RegionState[]; state: string; county: string; open: (id: string) => void
@@ -80,7 +83,7 @@ export function LocalPosts({ states, state, county, open }: {
       : !posts ? <p role="status">Loading local posts…</p>
       : posts.length ? <div className="rs-local-posts">{posts.map(post => (
         <a key={post.id} className="rs-panel rs-local-post" href={`#/posts/${post.id}`}>
-          <span className={post.withdrawn ? 'rs-muted' : 'rs-member-text'} dir="auto">{post.body ?? 'Post withdrawn'}</span>
+          <span className={post.body === null ? 'rs-muted' : 'rs-member-text'} dir="auto">{post.body ?? unavailableText('Post', post.withdrawn)}</span>
           <span className="rs-card-meta">{post.author} · {post.region_name} · {time(post.created_at)}</span>
           <span className="rs-card-meta">{post.reply_count} {post.reply_count === 1 ? 'reply' : 'replies'}
             {post.activity_id ? ' · Activity published' : ''}</span>
@@ -155,14 +158,15 @@ export function LocalPostDetail({ id, back, createActivity, viewActivity, replyT
       <Heading title="Local post">{post.region_name}</Heading>
       <article className="rs-panel rs-local-post">
         <PostHeader post={post} />
-        <p className={post.withdrawn ? 'rs-muted' : 'rs-member-text'} dir="auto">{post.body ?? 'Post withdrawn'}</p>
+        <p className={post.body === null ? 'rs-muted' : 'rs-member-text'} dir="auto">{post.body ?? unavailableText('Post', post.withdrawn)}</p>
         <div className="rs-actions">
           {post.activity_id ? <Button style="rs-primary" onClick={() => viewActivity(post.activity_id!)}>View Activity</Button>
-            : post.is_author && !post.withdrawn && <Button style="rs-primary" disabled={busy}
+            : post.is_author && post.body !== null && <Button style="rs-primary" disabled={busy}
               onClick={() => createActivity(post)}>Create Activity</Button>}
           {canWithdraw(post) && <Button style="rs-danger" disabled={busy}
             onClick={() => void write('', 'DELETE', 'Post withdrawn.')}>Withdraw post</Button>}
         </div>
+        {post.body !== null && <ReportControl postId={id} />}
       </article>
       <section className="rs-panel rs-discussion rs-description" aria-labelledby="local-replies-heading">
         <h2 id="local-replies-heading" tabIndex={-1}>Replies</h2>
@@ -171,12 +175,13 @@ export function LocalPostDetail({ id, back, createActivity, viewActivity, replyT
           {post.replies.map(reply => <li key={reply.id} id={'reply-' + reply.id} tabIndex={-1}
             data-target={replyTarget === 'reply-' + reply.id || undefined}>
             <PostHeader post={reply} />
-            <p className={reply.withdrawn ? 'rs-muted' : 'rs-member-text'} dir="auto">{reply.body ?? 'Reply withdrawn'}</p>
+            <p className={reply.body === null ? 'rs-muted' : 'rs-member-text'} dir="auto">{reply.body ?? unavailableText('Reply', reply.withdrawn)}</p>
+            {reply.body !== null && <ReportControl postId={id} replyId={reply.id} />}
             {canWithdraw(reply) && <Button style="rs-danger" disabled={busy}
               onClick={() => void write('/replies/' + reply.id, 'DELETE', 'Reply withdrawn.')}>Withdraw reply</Button>}
           </li>)}
         </ul> : <p className="rs-muted">No replies yet.</p>}
-        {!post.withdrawn && <ContentEditor label="Your reply" submitLabel="Post reply" busy={busy}
+        {post.body !== null && <ContentEditor label="Your reply" submitLabel="Post reply" busy={busy}
           save={sendReply} />}
       </section>
     </>}

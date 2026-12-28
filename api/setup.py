@@ -46,7 +46,7 @@ def seed_demo_members(db):
 def initialize(db, fixtures=False):
     first_account_setup = db.execute("SELECT to_regclass('account_credentials') IS NULL").fetchone()[0]
     for filename in ("schema.sql", "categories.sql", "coordination.sql", "attendance.sql", "regions.sql", "invitations.sql",
-                     "local_posts.sql", "accounts.sql", "inbox.sql"):
+                     "local_posts.sql", "accounts.sql", "inbox.sql", "moderation.sql"):
         db.execute(Path(__file__).with_name(filename).read_text(encoding="utf-8"))
     if first_account_setup:
         # These existing identities could sign in before credentials moved into PostgreSQL.
@@ -79,6 +79,11 @@ def initialize(db, fixtures=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--fixtures", action="store_true")
+    parser.add_argument("--reviewer", help="Grant reviewer access to an existing Community username in the selected database.")
     args = parser.parse_args()
     with psycopg.connect(os.environ.get("ROOMSYNC_DATABASE_URL", DEFAULT_DSN)) as db:
         initialize(db, args.fixtures)
+        if args.reviewer:
+            if not db.execute("SELECT 1 FROM account_credentials WHERE member_id = %s", (args.reviewer,)).fetchone():
+                parser.error("The reviewer must be an existing account in the selected database.")
+            db.execute("INSERT INTO community_reviewers (member_id) VALUES (%s) ON CONFLICT DO NOTHING", (args.reviewer,))

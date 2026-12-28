@@ -40,7 +40,8 @@ export type Update = {
   id: number; activity_id: string; title: string; changes: Change[]; read_at: string | null
 } & ({ kind: 'schedule'; question_id: null } | { kind: 'reply'; question_id: number; reply_withdrawn: boolean })
 export type InboxUpdate = Update | {
-  kind: 'local_reply'; id: number; post_id: string; author: string; read_at: string | null; reply_withdrawn: boolean
+  kind: 'local_reply'; id: number; post_id: string; author: string | null; read_at: string | null
+  reply_withdrawn: boolean; reply_hidden: boolean
 }
 export type InboxTask = {
   kind: 'friend_request' | 'activity_invitation'; id: string; title: string; sender_id: string
@@ -51,9 +52,9 @@ export type DiscussionText = {
   withdrawn: boolean; withdraw_until: string | null
 }
 export type Post = DiscussionText & { id: number; organizer: boolean }
-export type LocalReply = DiscussionText & { id: number }
+export type LocalReply = DiscussionText & { id: number; hidden: boolean }
 export type LocalPost = DiscussionText & CountyPreference & {
-  id: string; region_name: string; is_author: boolean; activity_id: string | null; reply_count: number
+  id: string; region_name: string; is_author: boolean; activity_id: string | null; reply_count: number; hidden: boolean
 }
 export type LocalThread = LocalPost & { replies: LocalReply[] }
 export type Question = Post & { replies: Post[] }
