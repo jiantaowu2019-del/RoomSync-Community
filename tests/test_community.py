@@ -52,7 +52,7 @@ def clients(isolated_database):
 
 def draft(**changes):
     starts = (datetime.now(timezone.utc) + timedelta(days=4)).replace(second=0, microsecond=0)
-    return {"title": "Community hike", "kind": "户外", "starts": starts.isoformat(), "place": "Riverside Park",
+    return {"title": "Community hike", "kind": "outdoors", "starts": starts.isoformat(), "place": "Riverside Park",
             "capacity": 2, "note": "Bring water.", "county_id": "us-ny-queens", **changes}
 
 
@@ -75,8 +75,10 @@ def test_publish_idempotency_and_discovery(clients):
     assert repeated.json()["id"] == path.rsplit("/", 1)[-1]
     bad_body = {**body, "title": " ", "key": str(uuid4())}
     assert host.post("/api/activities", json=bad_body).status_code == 422
-    assert len(zhou.get("/api/activities?kind=户外").json()) == 1
-    assert zhou.get("/api/activities?kind=运动").json() == []
+    assert len(zhou.get("/api/activities?kind=outdoors").json()) == 1
+    assert zhou.get("/api/activities?kind=sports").json() == []
+    assert zhou.get("/api/activities?kind=运动").status_code == 422
+    assert host.post("/api/activities", json={**body, "kind": "运动", "key": str(uuid4())}).status_code == 422
     assert len(host.get("/api/activities?view=hosted").json()) == 1
     assert host.put(path + "/registration").status_code == 403
 
@@ -299,6 +301,11 @@ def test_upgrade_preserves_legacy_activities_registrations_and_updates(isolated_
     with psycopg.connect(isolated_database) as db:
         base_schema = Path(__file__).resolve().parents[1] / "api" / "schema.sql"
         db.execute(base_schema.read_text(encoding="utf-8"))
+        db.execute("ALTER TABLE activities DROP CONSTRAINT activities_kind_english_check")
+        db.execute("""
+            ALTER TABLE activities ADD CONSTRAINT activities_kind_check
+                CHECK (kind IN ('运动', '桌游', '户外', '聚餐', '其他'))
+        """)
         db.execute("INSERT INTO members (id, name) VALUES ('casey', 'Casey'), ('zhou', %s), ('lin', 'Lin')", ("小周",))
         old_session = uuid4().hex
         db.execute("INSERT INTO sessions (token_hash, member_id) VALUES (%s, 'zhou')", (digest(old_session),))
@@ -327,7 +334,9 @@ def test_upgrade_preserves_legacy_activities_registrations_and_updates(isolated_
     with psycopg.connect(isolated_database) as db:
         initialize(db)
         initialize(db)
-        assert db.execute("SELECT * FROM activities").fetchone() == (*existing_activity, None, None, "public")
+        assert db.execute("SELECT * FROM activities").fetchone() == (
+            *existing_activity[:3], "sports", *existing_activity[4:], None, None, "public",
+        )
         assert db.execute("SELECT * FROM registrations").fetchone() == existing_signup
         assert db.execute("SELECT id, revision, changes, reply_id FROM activity_updates ORDER BY id").fetchall() == existing_updates
         assert db.execute("SELECT * FROM update_recipients ORDER BY member_id").fetchall() == existing_receipts
@@ -339,6 +348,7 @@ def test_upgrade_preserves_legacy_activities_registrations_and_updates(isolated_
     assert legacy_session.json()["name"] == "小周"
     path = "/api/activities/legacy"
     assert guest.get(path).json()["registration"] == "joined"
+    assert guest.get(path).json()["kind"] == "sports"
     assert guest.get(path).json()["county_id"] is None
     assert [activity["id"] for activity in guest.get("/api/activities").json()] == ["legacy"]
     assert guest.get("/api/activities?state_id=us-ny").json() == []
@@ -854,3 +864,54 @@ def test_return_ids_are_local_and_account_invitations_do_not_grant_private_activ
         assert visitor.get("/api/updates").json() == []
     assert invited.get(private).status_code == 200
     assert invited.put(private + "/registration").json()["registration"] == "joined"
+
+
+def test_new_publication_from_a_past_activity_uses_only_the_confirmed_draft(clients, isolated_database, monkeypatch):
+    host, friend, other = clients
+    monkeypatch.setenv("ROOMSYNC_LEDGER_ORIGIN", "http://localhost:8000")
+    accept_friend(host, friend, "zhou")
+    accept_friend(host, other, "lin")
+    post = host.post("/api/local-posts", json={"body": "Anyone up for a hike?", "county_id": "us-ny-queens"}).json()
+    payload, source, _ = publish(host, source_post_id=post["id"], map_url="https://maps.apple.com/?q=Riverside")
+    assert friend.put(source + "/registration").status_code == 200
+    assert host.put(source + "/pinned-note", json={"body": "Meet at the old gate."}).status_code == 200
+    assert friend.post(source + "/questions", json={"body": "Will the gate be open?"}).status_code == 201
+    assert host.put(source + "/ledger", json={"group_id": 95}).status_code == 200
+    edit = {field: payload[field] for field in draft()}
+    edit.update(place="Riverside Park East Gate", map_url=payload["map_url"],
+                revision=host.get(source).json()["revision"], confirm=True)
+    assert host.patch(source, json=edit).json()["notified"] == 1
+    [notice] = updates(friend)
+    assert friend.put(f"/api/updates/{notice['id']}/read").status_code == 200
+    source_id = source.rsplit("/", 1)[-1]
+    with psycopg.connect(isolated_database) as db:
+        db.execute("UPDATE activities SET starts = now() - interval '1 day' WHERE id = %s", (source_id,))
+    original = host.get(source).json()
+    original_updates = updates(friend)
+    original_discussion = host.get(source + "/coordination").json()
+    assert original["started"] and original["active_count"] == 1
+
+    copy_fields = {field: original[field] for field in (*draft(), "map_url") if field != "starts"}
+    new_body, repeated, key = publish(host, **copy_fields, visibility="invite_only", invitees=["zhou"])
+    repeated_id = repeated.rsplit("/", 1)[-1]
+    assert repeated_id != source_id and new_body["starts"] != original["starts"]
+    assert host.post("/api/activities", json={**new_body, "key": key}).json()["id"] == repeated_id
+    assert {field: host.get(repeated).json()[field] for field in copy_fields} == copy_fields
+    assert host.get(repeated).json()["roster"] == []
+    assert host.get(repeated + "/coordination").json() == {"pinned_note": None, "questions": []}
+    assert host.get(repeated + "/ledger").json()["link"] is None
+    assert friend.get(repeated).json()["invitation"] == "invited"
+    assert friend.get(repeated).json()["registration"] is None
+    for denied in (other.get(repeated), other.put(repeated + "/registration")):
+        assert denied.status_code == 404
+        assert denied.json() == {"detail": "Activity not found."}
+    assert other.get(source).status_code == 200
+    assert friend.put(repeated + "/registration").json()["registration"] == "joined"
+
+    assert host.get(source).json() == original
+    [question] = original_discussion["questions"]
+    assert question["body"] == "Will the gate be open?"
+    assert host.get(source + "/coordination").json() == original_discussion
+    assert host.get(source + "/ledger").json()["link"]["group_id"] == 95
+    assert host.get(f"/api/local-posts/{post['id']}").json()["activity_id"] == source_id
+    assert updates(friend) == original_updates and updates(other) == []

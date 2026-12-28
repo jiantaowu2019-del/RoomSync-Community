@@ -85,7 +85,7 @@ export function FriendsPage({ relationships, onChange, error }: {
 }
 
 export function AudiencePicker({ visibility, onVisibility, invitees, onInvitees, relationships, error }: {
-  visibility: Visibility
+  visibility: Visibility | null
   onVisibility: (visibility: Visibility) => void
   invitees: string[]
   onInvitees: (usernames: string[]) => void
@@ -95,7 +95,8 @@ export function AudiencePicker({ visibility, onVisibility, invitees, onInvitees,
   const friends = relationships?.filter(item => item.status === 'accepted')
   return <div className="rs-field rs-wide rs-audience">
     <label className="rs-field">Visibility
-      <select value={visibility} onChange={event => onVisibility(event.target.value as Visibility)}>
+      <select required value={visibility ?? ''} onChange={event => onVisibility(event.target.value as Visibility)}>
+        {visibility === null && <option value="" disabled>Choose who can join</option>}
         <option value="public">Public</option>
         <option value="invite_only">Invite only</option>
       </select>

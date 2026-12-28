@@ -14,16 +14,16 @@ MEMBERS = [
     ("mina", "Mina"), ("olivia", "Olivia"), ("alex", "Alex"),
 ]
 EVENTS = [
-    ("badminton", "lin", "Weekend Badminton", "运动", 0, 14, "North Sports Hall · Court 2", 6,
+    ("badminton", "lin", "Weekend Badminton", "sports", 0, 14, "North Sports Hall · Court 2", 6,
      "Rotating doubles. Bring a racket and indoor shoes, and arrive ten minutes early.",
      ("casey", "jamie", "mina", "olivia", "alex")),
-    ("boardgames", "mina", "Saturday Board Games", "桌游", 0, 19, "Community Center · Multipurpose Room", 4,
+    ("boardgames", "mina", "Saturday Board Games", "board_games", 0, 19, "Community Center · Multipurpose Room", 4,
      "We'll start with a short cooperative game and explain the rules at the table.", ("alex", "zhou", "jamie", "lin")),
-    ("walk", "jamie", "Riverside Morning Walk", "户外", 1, 9, "Riverside Park · East Gate", 8,
+    ("walk", "jamie", "Riverside Morning Walk", "outdoors", 1, 9, "Riverside Park · East Gate", 8,
      "A four-kilometer out-and-back walk. Bring water and walking shoes.", ("lin", "casey", "olivia")),
-    ("lunch", "casey", "Sunday Community Lunch", "聚餐", 1, 12, "Community Center · Dining Area", 8,
+    ("lunch", "casey", "Sunday Community Lunch", "food", 1, 12, "Community Center · Dining Area", 8,
      "Bring a snack to share. Water and tableware are available at the venue.", ("zhou", "lin")),
-    ("beginnerbadminton", "casey", "Beginner Badminton", "运动", 0, 16, "North Sports Hall · Court 3", 6,
+    ("beginnerbadminton", "casey", "Beginner Badminton", "sports", 0, 16, "North Sports Hall · Court 3", 6,
      "A casual doubles session. Bring a racket and indoor shoes.", ()),
 ]
 
@@ -45,7 +45,7 @@ def seed_demo_members(db):
 
 def initialize(db, fixtures=False):
     first_account_setup = db.execute("SELECT to_regclass('account_credentials') IS NULL").fetchone()[0]
-    for filename in ("schema.sql", "coordination.sql", "attendance.sql", "regions.sql", "invitations.sql",
+    for filename in ("schema.sql", "categories.sql", "coordination.sql", "attendance.sql", "regions.sql", "invitations.sql",
                      "local_posts.sql", "accounts.sql"):
         db.execute(Path(__file__).with_name(filename).read_text(encoding="utf-8"))
     if first_account_setup:

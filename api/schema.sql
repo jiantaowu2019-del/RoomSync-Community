@@ -13,7 +13,8 @@ CREATE TABLE IF NOT EXISTS activities (
     id text PRIMARY KEY,
     organizer_id text NOT NULL REFERENCES members,
     title text NOT NULL CHECK (char_length(title) BETWEEN 1 AND 55),
-    kind text NOT NULL CHECK (kind IN ('运动','桌游','户外','聚餐','其他')),
+    kind text NOT NULL CONSTRAINT activities_kind_english_check
+        CHECK (kind IN ('sports', 'board_games', 'outdoors', 'food', 'other')),
     starts timestamptz NOT NULL,
     place text NOT NULL CHECK (char_length(place) BETWEEN 1 AND 100),
     capacity integer NOT NULL CHECK (capacity BETWEEN 1 AND 99),

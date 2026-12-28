@@ -84,11 +84,11 @@ test('regional discovery supports publication in two counties and public signup 
     await button(host, 'Food').click()
     await expect(card(host, titleQueens)).toBeVisible()
     const [sports] = await Promise.all([
-      host.waitForResponse(response => new URL(response.url()).searchParams.get('kind') === '运动'),
+      host.waitForResponse(response => new URL(response.url()).searchParams.get('kind') === 'sports'),
       button(host, 'Sports').click(),
     ])
     expect(sports.ok()).toBe(true)
-    expect((await sports.json() as { kind: string }[]).every(item => item.kind === '运动')).toBe(true)
+    expect((await sports.json() as { kind: string }[]).every(item => item.kind === 'sports')).toBe(true)
     await expect(card(host, titleQueens)).toHaveCount(0)
     await button(host, 'All').click()
     await host.getByRole('combobox', { name: 'State', exact: true }).selectOption('')

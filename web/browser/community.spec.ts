@@ -286,7 +286,7 @@ test('shared activities return after sign-in and keep attendance and Ledger acti
     const place = 'North Sports Hall, Court 3'
     const starts = new Date(Date.now() + 9 * 86400000).toISOString()
     const create = await host.request.post('/api/activities', { data: {
-      title, place, starts, kind: '运动', note: 'Bring indoor shoes.', capacity: 3, key: crypto.randomUUID(),
+      title, place, starts, kind: 'sports', note: 'Bring indoor shoes.', capacity: 3, key: crypto.randomUUID(),
       county_id: 'us-ny-queens',
     } })
     expect(create.status()).toBe(201)

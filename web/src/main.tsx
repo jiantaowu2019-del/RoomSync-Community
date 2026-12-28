@@ -23,15 +23,19 @@ const nav = [
 ] as const
 type Section = typeof nav[number]['key'] | 'posts'
 const tabs = ['Joined', 'Organized', 'Invited'] as const
+type MyTab = typeof tabs[number]
 const activityViews = { Joined: 'joined', Organized: 'hosted', Invited: 'invited' }
 const categories = ['All', ...kinds] as const
 const readRoute = () => {
-  const [section, id, target] = window.location.hash.replace(/^#\/?/, '').split('/')
+  const [path, query] = window.location.hash.replace(/^#\/?/, '').split('?', 2)
+  const [section, id, target] = path.split('/')
   const page: Section = section === 'mine' || section === 'updates' || section === 'friends' || section === 'posts'
     ? section : 'discover'
   const question = Number(/^question-([1-9]\d*)$/.exec(target ?? '')?.[1])
+  const selected = new URLSearchParams(query).get('tab')
+  const tab = page === 'mine' ? tabs.find(value => value.toLowerCase() === selected) ?? 'Joined' : undefined
   return { page, id: /^[a-z0-9]+$/.test(id ?? '') ? id : '',
-    question: Number.isSafeInteger(question) ? question : undefined }
+    question: Number.isSafeInteger(question) ? question : undefined, tab }
 }
 
 function Brand({ mobile = false }: { mobile?: boolean }) {
@@ -82,10 +86,10 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
   const [countyId, setCountyId] = useState('')
   const [homeCounty, setHomeCounty] = useState<CountyPreference | null>(null)
   const scopeSelected = useRef(false)
-  const [tab, setTab] = useState<typeof tabs[number]>('Joined')
+  const [tab, setTab] = useState<MyTab>(route.tab ?? 'Joined')
   const [friends, setFriends] = useState<FriendRelationship[]>()
   const [friendError, setFriendError] = useState('')
-  const [visibility, setVisibility] = useState<Visibility>('public')
+  const [visibility, setVisibility] = useState<Visibility | null>('public')
   const [invitees, setInvitees] = useState<string[]>([])
   const [mode, setMode] = useState<'browse' | 'form' | 'preview' | 'review'>('browse')
   const [activity, setActivity] = useState<Activity | null>(null)
@@ -96,6 +100,7 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
   const [form, setForm] = useState<FormDraft>(blankDraft)
   const [editTarget, setEditTarget] = useState<Activity | null>(null)
   const [sourcePost, setSourcePost] = useState<LocalPost>()
+  const [duplicateSource, setDuplicateSource] = useState<Activity>()
   const [draft, setDraft] = useState<Draft>()
   const [key, setKey] = useState('')
   const [review, setReview] = useState<Review>()
@@ -108,9 +113,12 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
   const pollingVersion = useRef(0)
   const pendingAction = useRef(false)
 
-  function move(page: Section, id = '', question?: number) {
-    setRoute({ page, id, question })
+  function move(page: Section, id = '', question?: number, myTab = tab) {
+    const targetTab = page === 'mine' ? myTab : undefined
+    setRoute({ page, id, question, tab: targetTab })
+    if (targetTab) setTab(targetTab)
     const hash = '#/' + page + (id ? '/' + id : '') + (question ? '/question-' + question : '')
+      + (targetTab && targetTab !== 'Joined' ? '?tab=' + targetTab.toLowerCase() : '')
     if (location.hash !== hash) history.pushState(null, '', hash)
     setMode('browse')
     setConfirmation(undefined)
@@ -131,6 +139,7 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
     const back = () => {
       const location = readRoute()
       setRoute(location)
+      if (location.tab) setTab(location.tab)
       setMode('browse')
       setError('')
       setNotice('')
@@ -229,14 +238,16 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
     })
   }
 
-  function startForm(target: Activity | null, source?: LocalPost) {
-    setEditTarget(target)
-    setSourcePost(source)
-    setForm(target ? { title: target.title, kind: target.kind, starts: toLocalInput(target.starts),
+  function startForm({ edit = null, post, duplicate }: { edit?: Activity | null; post?: LocalPost; duplicate?: Activity } = {}) {
+    const target = edit ?? duplicate
+    setEditTarget(edit)
+    setSourcePost(post)
+    setDuplicateSource(duplicate)
+    setForm(target ? { title: target.title, kind: target.kind, starts: edit ? toLocalInput(edit.starts) : '',
       place: target.place, map_url: target.map_url, county_id: target.county_id,
-      capacity: String(target.capacity), note: target.note } : { ...blankDraft, county_id: source?.county_id ?? null })
+      capacity: String(target.capacity), note: target.note } : { ...blankDraft, county_id: post?.county_id ?? null })
     setKey(crypto.randomUUID())
-    setVisibility('public')
+    setVisibility(duplicate ? null : 'public')
     setInvitees([])
     setError('')
     setNotice('')
@@ -277,6 +288,7 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
   }
 
   function publish(data: Draft) {
+    if (!visibility) return
     return action(async () => {
       const result = await request<Activity>('activities', 'POST', {
         ...data, key, visibility, invitees: visibility === 'invite_only' ? invitees : [],
@@ -284,10 +296,7 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
       })
       setActivity(result)
       if (sourcePost) move('posts', sourcePost.id)
-      else {
-        setTab('Organized')
-        move('mine', result.id)
-      }
+      else move('mine', result.id, undefined, 'Organized')
       setNotice('Activity published.')
     })
   }
@@ -346,7 +355,13 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
   }
 
   const active = route.page !== 'posts' && activity?.id === route.id ? activity : null
-  const changed = new Set(updates.filter(item => item.kind === 'schedule' && !item.read_at).map(item => item.activity_id))
+  const unreadSchedules = new Map<string, Update>()
+  for (const update of updates) {
+    if (update.kind === 'schedule' && !update.read_at && !unreadSchedules.has(update.activity_id)) {
+      unreadSchedules.set(update.activity_id, update)
+    }
+  }
+  const changed = new Set(unreadSchedules.keys())
   const unreadCount = updates.filter(item => !item.read_at).length
   const items = list?.key === listKey ? list.items : undefined
   const isUpcoming = (item: Activity) => !isClosed(item) && item.registration !== 'withdrawn' && item.invitation !== 'declined'
@@ -358,9 +373,13 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
   const host = active?.organizer_id === member.id
   const joined = active?.registration === 'joined'
 
+  function scheduleAction(item: Activity) {
+    const update = unreadSchedules.get(item.id)
+    return update && <Button disabled={busy} onClick={() => void showUpdate(update, true)}>View schedule changes</Button>
+  }
+
   function showMine() {
-    setTab('Joined')
-    move('mine')
+    move('mine', '', undefined, 'Joined')
   }
 
   function revise() {
@@ -374,7 +393,7 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
       <Brand mobile /><span className="rs-environment">Local Community</span>
       <div className="rs-demo-role"><span>{member.name}</span><Button disabled={busy} onClick={() =>
         void action(async () => { await request('session', 'DELETE'); onLogout() })}>Sign out</Button></div>
-      <Button style="rs-primary" disabled={busy} onClick={() => startForm(null)}>＋ Publish activity</Button>
+      <Button style="rs-primary" disabled={busy} onClick={() => startForm()}>＋ Publish activity</Button>
     </header>
     <aside className="rs-sidebar">
       <Brand />
@@ -401,14 +420,15 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
           {regionError && <p className="rs-error" role="alert">{regionError}</p>}
           <ActivityForm form={form} setForm={setForm} activity={editTarget} busy={busy}
             regions={regions} submit={submit} back={() => move(route.page, route.id)}
-            lockedRegion={sourcePost?.region_name}
+            lockedRegion={sourcePost?.region_name} duplicateSource={duplicateSource}
             audience={!editTarget && !sourcePost && <AudiencePicker visibility={visibility} onVisibility={setVisibility}
               invitees={invitees} onInvitees={setInvitees} relationships={friends} error={friendError} />} />
         </>}
-        {mode === 'preview' && draft && <>
+        {mode === 'preview' && draft && visibility && <>
           <Heading title="Publication preview">Review the time, location and spots members will see.</Heading>
           <ActivityHeader item={draft} organizer={member.name} visibility={visibility} preview />
           {sourcePost && <p className="rs-invitation-preview">Public activity linked to your local post</p>}
+          {duplicateSource && visibility === 'public' && <p className="rs-invitation-preview">Audience · Public</p>}
           {visibility === 'invite_only' && <p className="rs-invitation-preview">Invitees · {invitees.map(id => friends?.find(friend => friend.username === id)?.name ?? id).join(', ')}</p>}
           <div className="rs-detail-grid">
             <Facts item={draft} availability={`${draft.capacity} participant spots`} region={regionName(regions, draft.county_id)} />
@@ -444,7 +464,7 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
               {active.cancelled ? <p>{host ? 'You cancelled this activity.' : 'The organizer cancelled this activity.'}</p>
                 : isClosed(active) ? <p>The activity has started. Registration is closed.</p>
                 : host ? <>
-                  <Button disabled={busy} onClick={() => startForm(active)}>Edit activity</Button>
+                  <Button disabled={busy} onClick={() => startForm({ edit: active })}>Edit activity</Button>
                   <Button style="rs-danger" disabled={busy} onClick={() => setConfirmation('event')}>Cancel activity</Button>
                 </> : joined ? <>
                   <Button disabled={busy} onClick={() => setConfirmation('registration')}>Cancel registration</Button>
@@ -454,6 +474,7 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
                   : <Button disabled>Full</Button>}
               {active.invitation === 'invited' && !joined && !isClosed(active) &&
                 <Button disabled={busy} onClick={() => void declineInvitation(active)}>Decline invitation</Button>}
+              {host && <Button disabled={busy} onClick={() => startForm({ duplicate: active })}>Duplicate Activity</Button>}
               {latest && <Button disabled={busy} onClick={() => void showUpdate(latest, true)}>View schedule changes</Button>}
               {joined && !active.cancelled && <>
                 <a className="rs-button" href={`/api/activities/${active.id}/calendar.ics`} download>Add to calendar</a>
@@ -510,21 +531,28 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
           </>}
         </>}
         {mode === 'browse' && route.page === 'posts' && route.id && <LocalPostDetail key={route.id}
-          id={route.id} back={() => move('posts')} createActivity={post => startForm(null, post)}
+          id={route.id} back={() => move('posts')} createActivity={post => startForm({ post })}
           viewActivity={id => move('discover', id)} />}
         {mode === 'browse' && !route.id && route.page === 'mine' && <>
-          <Heading title="My Activities">View your registrations and activities you organize</Heading>
-          <Filter group="My Activities tabs" choices={tabs} value={tab} onSelect={setTab} />
+          <Heading title="My Activities" />
+          <Filter group="My Activities tabs" choices={tabs} value={tab}
+            onSelect={selection => move('mine', '', undefined, selection)} />
           {upcoming && historyItems ? <>
             <section aria-labelledby="upcoming-title">
               <div className="rs-section-title"><h2 id="upcoming-title">Upcoming</h2></div>
               <Cards items={upcoming} member={member} changed={changed} open={id => move('mine', id)}
-                empty="No upcoming activities." />
+                nextStep={item => item.invitation === 'invited' && item.registration !== 'joined' ? 'Review invitation' : 'View activity'}
+                actions={scheduleAction} empty={tab === 'Invited' ? 'No upcoming invitations.' : 'No upcoming activities.'} />
             </section>
             <section aria-labelledby="history-title">
               <div className="rs-section-title"><h2 id="history-title">History</h2></div>
               <Cards items={historyItems} member={member} changed={changed} open={id => move('mine', id)}
-                empty="No past or cancelled activities." />
+                actions={item => <>
+                  {scheduleAction(item)}
+                  {item.organizer_id === member.id &&
+                    <Button disabled={busy} onClick={() => startForm({ duplicate: item })}>Duplicate Activity</Button>}
+                </>}
+                empty={tab === 'Invited' ? 'No past or declined invitations.' : 'No past or cancelled activities.'} />
             </section>
           </> : !error && <p role="status">Loading activity…</p>}
         </>}

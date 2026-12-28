@@ -1,7 +1,7 @@
-export const kinds = ['运动', '桌游', '户外', '聚餐', '其他'] as const
+export const kinds = ['sports', 'board_games', 'outdoors', 'food', 'other'] as const
 export type Kind = typeof kinds[number]
 export const kindLabels: Record<Kind, string> = {
-  '运动': 'Sports', '桌游': 'Board games', '户外': 'Outdoors', '聚餐': 'Food', '其他': 'Other',
+  sports: 'Sports', board_games: 'Board games', outdoors: 'Outdoors', food: 'Food', other: 'Other',
 }
 export type Member = { id: string; name: string }
 export type FriendRelationship = { id: number; username: string; name: string; status: 'pending' | 'accepted' | 'declined'; incoming: boolean }

@@ -143,7 +143,7 @@ test('only the specifically invited friend can view and join the invite-only act
 
     const published = await host.request.post('/api/activities', { data: {
       title: 'Nassau public dinner', starts: new Date(Date.now() + 10 * 86400000).toISOString(),
-      kind: '聚餐', place: 'Nassau Public Hall', capacity: 3, note: '', county_id: 'us-ny-nassau', key: crypto.randomUUID(),
+      kind: 'food', place: 'Nassau Public Hall', capacity: 3, note: '', county_id: 'us-ny-nassau', key: crypto.randomUUID(),
     } })
     expect(published.status()).toBe(201)
     await button(other, 'Discover').click()

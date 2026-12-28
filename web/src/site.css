@@ -39,6 +39,9 @@ body { margin: 0; }
 #rs-activity-concept .rs-region-filter { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-bottom: 10px; }
 #rs-activity-concept .rs-region-actions { margin-bottom: 10px; }
 #rs-activity-concept .rs-region-actions:empty { display: none; }
+#rs-activity-concept .rs-card-group { display: grid; grid-template-rows: 1fr auto; gap: 6px; min-width: 0; }
+#rs-activity-concept .rs-card-actions:empty { display: none; }
+#rs-activity-concept .rs-card-next { color: var(--rs-accent); font-size: 12px; font-weight: 700; }
 #rs-activity-concept .rs-local-posts { display: grid; gap: 8px; }
 #rs-activity-concept .rs-local-post { display: grid; gap: 7px; min-width: 0; }
 #rs-activity-concept a.rs-local-post { color: inherit; text-decoration: none; }

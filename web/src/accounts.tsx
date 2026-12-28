@@ -58,7 +58,8 @@ export function AuthEntry({ invitation, onLogin, onRegister, onLeaveInvitation }
     setError('')
     try {
       if (registering) {
-        const activityId = /^#\/(?:discover|mine|updates)\/([a-z0-9]{1,64})(?:\/question-[1-9][0-9]*)?$/.exec(window.location.hash)?.[1]
+        const [path] = window.location.hash.split('?', 1)
+        const activityId = /^#\/(?:discover|mine|updates)\/([a-z0-9]{1,64})(?:\/question-[1-9][0-9]*)?$/.exec(path)?.[1]
         onRegister(await request<Registration>('accounts', 'POST', {
           username, name: fields.get('name'), password: fields.get('password'),
           return_activity_id: invitation === null ? activityId : undefined,

@@ -46,24 +46,29 @@ export function Filter<T extends string>({ group, choices, value, onSelect, labe
   </div>
 }
 
-export function Cards({ items, member, open, changed, empty }: {
+export function Cards({ items, member, open, changed, empty, nextStep, actions }: {
   items: Activity[]; member: Member; open: (id: string) => void; changed: Set<string>; empty: string
+  nextStep?: (item: Activity) => string; actions?: (item: Activity) => ReactNode
 }) {
   if (!items.length) return <p className="rs-panel rs-empty">{empty}</p>
   return <div className="rs-grid">{items.map(item =>
-    <button className="rs-card" key={item.id} type="button" onClick={() => open(item.id)}>
-      <span className="rs-cover" data-kind={item.kind}>{kindLabels[item.kind]}</span>
-      <span className="rs-card-text">
-        <span className="rs-card-title">{item.title}</span>
-        <span className="rs-card-meta">{time(item.starts)} · {item.place}</span>
-        {item.region_name && <span className="rs-card-meta">{item.region_name}</span>}
-        <span className="rs-badges"><Chip item={item} member={member} />
-          {!isClosed(item) && <span className="rs-card-meta">{spots(item)} spots left</span>}
-          {item.registration === 'withdrawn' && <span className="rs-card-meta">Previously cancelled</span>}
-          {changed.has(item.id) && <span className="rs-chip" data-tone="open">Schedule changed</span>}
+    <article className="rs-card-group" key={item.id} aria-label={item.title}>
+      <button className="rs-card" type="button" onClick={() => open(item.id)}>
+        <span className="rs-cover" data-kind={item.kind}>{kindLabels[item.kind]}</span>
+        <span className="rs-card-text">
+          <span className="rs-card-title">{item.title}</span>
+          <span className="rs-card-meta">{time(item.starts)} · {item.place}</span>
+          {item.region_name && <span className="rs-card-meta">{item.region_name}</span>}
+          <span className="rs-badges"><Chip item={item} member={member} />
+            {!isClosed(item) && <span className="rs-card-meta">{spots(item)} spots left</span>}
+            {item.registration === 'withdrawn' && <span className="rs-card-meta">Previously cancelled</span>}
+            {changed.has(item.id) && <span className="rs-chip" data-tone="open">Schedule changed</span>}
+          </span>
+          {nextStep && <span className="rs-card-next">{nextStep(item)} →</span>}
         </span>
-      </span>
-    </button>
+      </button>
+      {actions && <div className="rs-actions rs-card-actions">{actions(item)}</div>}
+    </article>
   )}</div>
 }
 
@@ -117,16 +122,18 @@ export const toLocalInput = (value: string) => {
   const date = new Date(value)
   return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16)
 }
-export const blankDraft: FormDraft = { title: '', kind: '运动', starts: '', place: '', map_url: null, county_id: null, capacity: '', note: '' }
+export const blankDraft: FormDraft = { title: '', kind: 'sports', starts: '', place: '', map_url: null, county_id: null, capacity: '', note: '' }
 
-export function ActivityForm({ form, setForm, activity, busy, submit, back, regions, audience, lockedRegion }: {
+export function ActivityForm({ form, setForm, activity, busy, submit, back, regions, audience, lockedRegion, duplicateSource }: {
   form: FormDraft; setForm: (draft: FormDraft) => void; activity: Activity | null;
   busy: boolean; submit: (draft: Draft) => void; back: () => void; regions: RegionState[]; audience?: ReactNode
   lockedRegion?: string
+  duplicateSource?: Activity
 }) {
   const locked = !!activity?.active_count
-  const [stateId, setStateId] = useState(activity?.state_id ?? regions.find(state =>
-    state.counties.some(county => county.id === form.county_id))?.id ?? '')
+  const [selectedState, setSelectedState] = useState<string>()
+  const stateId = selectedState ?? activity?.state_id ?? duplicateSource?.state_id ?? regions.find(state =>
+    state.counties.some(county => county.id === form.county_id))?.id ?? ''
   const set = <K extends keyof FormDraft>(key: K, value: FormDraft[K]) => setForm({ ...form, [key]: value })
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -141,15 +148,18 @@ export function ActivityForm({ form, setForm, activity, busy, submit, back, regi
       : 'Enter an HTTPS link to Google Maps, Apple Maps or OpenStreetMap.')
     const keepTime = activity && toLocalInput(activity.starts) === form.starts
     const parsed = keepTime ? new Date(activity.starts) : new Date(form.starts)
-    starts.setCustomValidity(parsed.getTime() > Date.now() ? '' : 'Choose a start time in the future.')
+    const repeatsTime = duplicateSource && form.starts === toLocalInput(duplicateSource.starts)
+    starts.setCustomValidity(repeatsTime ? 'Choose a different start time for the new activity.'
+      : parsed.getTime() > Date.now() ? '' : 'Choose a start time in the future.')
     const capacity = target.elements.namedItem('capacity') as HTMLInputElement
     capacity.setCustomValidity(form.capacity ? '' : 'Enter the number of participant spots.')
     if (!target.reportValidity()) return
     submit({ ...form, starts: parsed.toISOString(), capacity: Number(form.capacity) })
   }
   return <>
-    <Heading title={activity ? 'Edit activity' : 'Publish activity'}>
-      {locked ? 'Review schedule changes and their recipients before saving.'
+    <Heading title={duplicateSource ? 'Duplicate Activity' : activity ? 'Edit activity' : 'Publish activity'}>
+      {duplicateSource ? 'Choose a new start time and who can join before previewing.'
+        : locked ? 'Review schedule changes and their recipients before saving.'
         : activity ? 'Changes will appear in the activity details.' : 'Members can view and join the activity after you publish it.'}
     </Heading>
     <form className="rs-panel rs-form" onSubmit={handleSubmit} noValidate autoComplete="off"
@@ -172,7 +182,7 @@ export function ActivityForm({ form, setForm, activity, busy, submit, back, regi
       </label>
       {lockedRegion ? <div className="rs-field rs-wide">Region <p className="rs-muted">{lockedRegion}</p></div>
         : <RegionPicker states={regions} stateId={stateId} countyId={form.county_id ?? ''}
-        onState={id => { setStateId(id); set('county_id', null) }}
+        onState={id => { setSelectedState(id); set('county_id', null) }}
         onCounty={id => set('county_id', id || null)} required={!activity || !!stateId} />}
       <label className="rs-field">Participant spots
         <input type="number" name="capacity" required readOnly={locked} min={1} max={99} step={1}

@@ -25,12 +25,13 @@ from .setup import DEFAULT_DSN
 
 app = FastAPI(title="RoomSync Community")
 SESSION = "roomsync_community_session"
+ActivityKind = Literal["sports", "board_games", "outdoors", "food", "other"]
 
 
 class Draft(BaseModel):
     model_config = ConfigDict(extra="forbid")
     title: str = Field(min_length=1, max_length=55)
-    kind: Literal["运动", "桌游", "户外", "聚餐", "其他"]
+    kind: ActivityKind
     starts: AwareDatetime
     place: str = Field(min_length=1, max_length=100)
     map_url: str | None = Field(default=None, max_length=2048)
@@ -381,7 +382,7 @@ def activity_view(db, member_id, activity_id):
 @app.get("/api/activities")
 def list_activities(db: Database, member: Member,
                     view: Literal["discover", "joined", "hosted", "invited"] = "discover",
-                    kind: Literal["运动", "桌游", "户外", "聚餐", "其他"] | None = None,
+                    kind: ActivityKind | None = None,
                     state_id: str | None = None, county_id: str | None = None):
     conditions = {
         "discover": "a.visibility = 'public' AND a.cancelled_at IS NULL AND a.starts > statement_timestamp()",

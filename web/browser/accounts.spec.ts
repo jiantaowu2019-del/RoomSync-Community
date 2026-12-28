@@ -58,7 +58,7 @@ test('two new Community accounts return to one public activity and join explicit
       { data: { status: 'accepted' } })).status()).toBe(200)
 
     const sharedDraft = {
-      kind: '其他', starts: new Date(Date.now() + 30 * 86_400_000).toISOString(),
+      kind: 'other', starts: new Date(Date.now() + 30 * 86_400_000).toISOString(),
       place: 'Queens Arts Center, Studio B', capacity: 4, note: 'Materials are available in the studio.',
       county_id: 'us-ny-queens',
     }
