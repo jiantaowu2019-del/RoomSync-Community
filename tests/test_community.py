@@ -915,3 +915,70 @@ def test_new_publication_from_a_past_activity_uses_only_the_confirmed_draft(clie
     assert host.get(source + "/ledger").json()["link"]["group_id"] == 95
     assert host.get(f"/api/local-posts/{post['id']}").json()["activity_id"] == source_id
     assert updates(friend) == original_updates and updates(other) == []
+
+
+def test_inbox_local_reply_is_recipient_only_idempotent_and_keeps_withdrawn_target(clients):
+    host, friend, other = clients
+    post = host.post("/api/local-posts", json={"body": "Sunday doubles?", "county_id": "us-ny-queens"}).json()
+    path = "/api/local-posts/" + post["id"]
+    assert host.post(path + "/replies", json={"body": "I can bring rackets."}).status_code == 201
+    assert host.get("/api/inbox").json()["counts"] == {"todo": 0, "unread": 0}
+    headers = {"Idempotency-Key": str(uuid4())}
+    body = {"body": "Sunday works for me."}
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        replies = list(pool.map(lambda _: friend.post(path + "/replies", json=body, headers=headers), range(2)))
+    assert all(reply.status_code == 201 and len(reply.json()["replies"]) == 2 for reply in replies)
+    [notice] = host.get("/api/inbox").json()["updates"]
+    assert notice["kind"] == "local_reply" and notice["post_id"] == post["id"] and notice["read_at"] is None
+    read = f"/api/inbox/local-replies/{notice['id']}/read"
+    for viewer in (friend, other):
+        assert viewer.get("/api/inbox").json()["updates"] == []
+        assert viewer.put(read).status_code == 404
+    assert friend.delete(f"{path}/replies/{notice['id']}").status_code == 200
+    [withdrawn] = host.get("/api/inbox").json()["updates"]
+    assert withdrawn["reply_withdrawn"] and body["body"] not in str(withdrawn)
+    read_at = host.put(read).json()["read_at"]
+    assert host.put(read).json()["read_at"] == read_at
+    assert host.get("/api/inbox").json()["counts"] == {"todo": 0, "unread": 0}
+    assert host.get(path).json()["replies"][-1]["body"] is None
+
+
+def test_inbox_derives_pending_state_and_leaks_no_private_counts(clients):
+    host, friend, other = clients
+    accept_friend(host, other, "lin")
+    other_post = other.post("/api/local-posts", json={"body": "Anyone up for a walk?", "county_id": "us-ny-queens"}).json()
+    host.post(f"/api/local-posts/{other_post['id']}/replies", json={"body": "See you there."})
+    baseline = other.get("/api/inbox").json()
+    assert baseline["counts"] == {"todo": 0, "unread": 1}
+
+    friendship = {"username": "zhou"}
+    request_row = next(item for item in host.post("/api/friends/requests", json=friendship).json() if item["username"] == "zhou")
+    host.post("/api/friends/requests", json=friendship)
+    pending = friend.get("/api/inbox").json()
+    assert pending["counts"] == {"todo": 1, "unread": 0}
+    assert [(item["kind"], item["id"]) for item in pending["todo"]] == [("friend_request", str(request_row["id"]))]
+    assert friend.get("/api/inbox").json() == pending
+    accept_friend(host, friend, "zhou")
+    assert friend.get("/api/inbox").json()["todo"] == []
+
+    body, path, key = publish(host, visibility="invite_only", invitees=["zhou"], title="Private practice")
+    host.post("/api/activities", json={**body, "key": key})
+    [invitation] = friend.get("/api/inbox").json()["todo"]
+    assert invitation["kind"] == "activity_invitation"
+    assert friend.get(path).json()["registration"] is None
+    assert friend.get("/api/inbox").json()["todo"] == [invitation]
+    assert other.get("/api/inbox").json() == baseline
+    assert friend.put(path + "/registration").status_code == 200
+    assert friend.get("/api/inbox").json()["todo"] == []
+    assert other.get("/api/inbox").json() == baseline
+    changes = draft(starts=body["starts"], title=body["title"], place="Changed private court")
+    edited = host.patch(path, json={**changes, "revision": host.get(path).json()["revision"], "confirm": True})
+    assert edited.json()["notified"] == 1
+    [notice] = friend.get("/api/inbox").json()["updates"]
+    assert notice["changes"] == [{"field": "place", "before": body["place"], "after": changes["place"]}]
+    assert other.put(f"/api/updates/{notice['id']}/read").status_code == 404
+    assert friend.put(f"/api/updates/{notice['id']}/read").status_code == 200
+    assert friend.get("/api/inbox").json()["counts"] == {"todo": 0, "unread": 0}
+    assert friend.get(path).json()["registration"] == "joined"
+    assert other.get(path).status_code == other.put(path + "/registration").status_code == 404
+    assert other.get("/api/inbox").json() == baseline

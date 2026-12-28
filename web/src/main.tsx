@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Bell, CalendarDays, Compass, UsersRound } from 'lucide-react'
 import { ApiError, kindLabels, kinds, message, request, type Activity, type Draft, type EditResult,
   type CountyPreference, type FriendRelationship, type LocalPost, type Member, type RegionState,
-  type Review, type Update, type Visibility } from './api'
+  type Inbox, type InboxTask, type InboxUpdate, type Review, type Update, type Visibility } from './api'
+import { InboxView, inboxKey } from './inbox'
 import { CoordinationPanels } from './coordination'
 import { PrivateLedger, ShareActivity } from './attendance'
 import { RegionPicker, regionName } from './regions'
@@ -11,14 +12,14 @@ import { AudiencePicker, FriendsPage } from './friends'
 import { LocalPostDetail, LocalPosts } from './localPosts'
 import { AccountInvite, AuthEntry, SignedInInvitation, finishRegistration, readAccountInvitation } from './accounts'
 import { ActivityForm, ActivityHeader, blankDraft, Button, Cards, Changes, Chip, Description, Facts, Filter,
-  Heading, Hero, isClosed, labels, spots, time, toLocalInput, type FormDraft } from './views'
+  Heading, Hero, isClosed, spots, time, toLocalInput, type FormDraft } from './views'
 import './prototype.css'
 import './site.css'
 
 const nav = [
   { key: 'discover', label: 'Discover', Icon: Compass },
   { key: 'mine', label: 'My Activities', Icon: CalendarDays },
-  { key: 'updates', label: 'Activity Updates', Icon: Bell },
+  { key: 'updates', label: 'Inbox', Icon: Bell },
   { key: 'friends', label: 'Friends', Icon: UsersRound },
 ] as const
 type Section = typeof nav[number]['key'] | 'posts'
@@ -29,13 +30,17 @@ const categories = ['All', ...kinds] as const
 const readRoute = () => {
   const [path, query] = window.location.hash.replace(/^#\/?/, '').split('?', 2)
   const [section, id, target] = path.split('/')
-  const page: Section = section === 'mine' || section === 'updates' || section === 'friends' || section === 'posts'
+  const page: Section = section === 'inbox' ? 'updates' : section === 'mine' || section === 'updates' || section === 'friends' || section === 'posts'
     ? section : 'discover'
   const question = Number(/^question-([1-9]\d*)$/.exec(target ?? '')?.[1])
-  const selected = new URLSearchParams(query).get('tab')
+  const params = new URLSearchParams(query)
+  const selected = params.get('tab')
   const tab = page === 'mine' ? tabs.find(value => value.toLowerCase() === selected) ?? 'Joined' : undefined
   return { page, id: /^[a-z0-9]+$/.test(id ?? '') ? id : '',
-    question: Number.isSafeInteger(question) ? question : undefined, tab }
+    question: Number.isSafeInteger(question) ? question : undefined, tab,
+    reply: page === 'posts' && /^reply-[1-9]\d*$/.test(target ?? '') ? target : undefined,
+    fromInbox: params.get('from') === 'inbox',
+    friendTarget: /^friend-request-[1-9]\d*$/.test(params.get('focus') ?? '') ? params.get('focus')! : undefined }
 }
 
 function Brand({ mobile = false }: { mobile?: boolean }) {
@@ -94,8 +99,8 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
   const [mode, setMode] = useState<'browse' | 'form' | 'preview' | 'review'>('browse')
   const [activity, setActivity] = useState<Activity | null>(null)
   const [list, setList] = useState<{ key: string; items: Activity[] }>()
-  const [updates, setUpdates] = useState<Update[]>([])
-  const [updatesReady, setUpdatesReady] = useState(false)
+  const [inbox, setInbox] = useState<Inbox>()
+  const [inboxError, setInboxError] = useState('')
   const [openUpdate, setOpenUpdate] = useState<number>()
   const [form, setForm] = useState<FormDraft>(blankDraft)
   const [editTarget, setEditTarget] = useState<Activity | null>(null)
@@ -112,20 +117,28 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
   const main = useRef<HTMLElement>(null)
   const pollingVersion = useRef(0)
   const pendingAction = useRef(false)
+  const lastInboxItem = useRef<string | null>(null)
 
-  function move(page: Section, id = '', question?: number, myTab = tab) {
+  function move(page: Section, id = '', question?: number, myTab = tab, target: {
+    reply?: string; fromInbox?: boolean; friendTarget?: string
+  } = {}) {
     const targetTab = page === 'mine' ? myTab : undefined
-    setRoute({ page, id, question, tab: targetTab })
+    const { reply, fromInbox = false, friendTarget } = target
+    setRoute({ page, id, question, tab: targetTab, reply, fromInbox, friendTarget })
     if (targetTab) setTab(targetTab)
-    const hash = '#/' + page + (id ? '/' + id : '') + (question ? '/question-' + question : '')
-      + (targetTab && targetTab !== 'Joined' ? '?tab=' + targetTab.toLowerCase() : '')
+    const query = new URLSearchParams()
+    if (targetTab && targetTab !== 'Joined') query.set('tab', targetTab.toLowerCase())
+    if (fromInbox) query.set('from', 'inbox')
+    if (friendTarget) query.set('focus', friendTarget)
+    const hash = '#/' + (page === 'updates' ? 'inbox' : page) + (id ? '/' + id : '')
+      + (question ? '/question-' + question : reply ? '/' + reply : '') + (query.size ? '?' + query : '')
     if (location.hash !== hash) history.pushState(null, '', hash)
     setMode('browse')
     setConfirmation(undefined)
     setNotice('')
     setError('')
     setRefresh(value => value + 1)
-    if (!question) focusPage()
+    if (!question && !reply && !friendTarget && !(page === 'updates' && !id && lastInboxItem.current)) focusPage()
   }
 
   function focusPage() {
@@ -144,7 +157,8 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
       setError('')
       setNotice('')
       setConfirmation(undefined)
-      if (!location.question) focusPage()
+      if (!location.question && !location.reply && !location.friendTarget
+        && !(location.page === 'updates' && !location.id && lastInboxItem.current)) focusPage()
     }
     window.addEventListener('hashchange', back)
     return () => window.removeEventListener('hashchange', back)
@@ -192,13 +206,13 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
     const load = async () => {
       const version = ++pollingVersion.current
       try {
-        const next = await request<Update[]>('updates')
+        const next = await request<Inbox>('inbox')
         if (live && version === pollingVersion.current) {
-          setUpdates(next)
-          setUpdatesReady(true)
+          setInbox(next)
+          setInboxError('')
         }
       } catch (err) {
-        if (live && version === pollingVersion.current && route.page === 'updates') setError(message(err))
+        if (live && version === pollingVersion.current) setInboxError(message(err))
       }
     }
     void load()
@@ -305,6 +319,7 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
     return action(async () => {
       try {
         setActivity(await request<Activity>('activities/' + item.id + '/registration', method))
+        setRefresh(value => value + 1)
         setNotice(method === 'PUT' ? 'Registration confirmed.' : 'Registration cancelled. Your spot is available again.')
         setConfirmation(undefined)
         focusPage()
@@ -330,23 +345,32 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
   function declineInvitation(item: Activity) {
     return action(async () => {
       setActivity(await request<Activity>('activities/' + item.id + '/invitation/decline', 'POST'))
+      setRefresh(value => value + 1)
       setNotice('Invitation declined.')
       focusPage()
     })
   }
 
-  function showUpdate(update: Update, fromDetail = false) {
+  function showUpdate(update: InboxUpdate, fromDetail = false) {
     if (update.kind === 'schedule' && openUpdate === update.id && !fromDetail) {
       setOpenUpdate(undefined)
       return
     }
     return action(async () => {
+      lastInboxItem.current = inboxKey(update)
       if (!update.read_at) {
-        const { read_at } = await request<{ read_at: string }>('updates/' + update.id + '/read', 'PUT')
+        const endpoint = update.kind === 'local_reply' ? 'inbox/local-replies/' : 'updates/'
+        const { read_at } = await request<{ read_at: string }>(endpoint + update.id + '/read', 'PUT')
         ++pollingVersion.current
-        setUpdates(items => items.map(item => item.id === update.id ? { ...item, read_at } : item))
+        setInbox(current => {
+          if (!current) return current
+          const updates = current.updates.map(item => inboxKey(item) === inboxKey(update) ? { ...item, read_at } : item)
+          return { ...current, updates, counts: { ...current.counts, unread: updates.filter(item => !item.read_at).length } }
+        })
       }
       if (update.kind === 'reply') move('updates', update.activity_id, update.question_id)
+      else if (update.kind === 'local_reply') move('posts', update.post_id, undefined, tab,
+        { reply: 'reply-' + update.id, fromInbox: true })
       else {
         if (fromDetail) move('updates')
         setOpenUpdate(update.id)
@@ -354,7 +378,14 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
     })
   }
 
+  function showInboxTask(item: InboxTask) {
+    lastInboxItem.current = inboxKey(item)
+    if (item.kind === 'activity_invitation') move('updates', item.id)
+    else move('friends', '', undefined, tab, { fromInbox: true, friendTarget: 'friend-request-' + item.id })
+  }
+
   const active = route.page !== 'posts' && activity?.id === route.id ? activity : null
+  const updates = inbox?.updates ?? []
   const unreadSchedules = new Map<string, Update>()
   for (const update of updates) {
     if (update.kind === 'schedule' && !update.read_at && !unreadSchedules.has(update.activity_id)) {
@@ -362,7 +393,6 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
     }
   }
   const changed = new Set(unreadSchedules.keys())
-  const unreadCount = updates.filter(item => !item.read_at).length
   const items = list?.key === listKey ? list.items : undefined
   const isUpcoming = (item: Activity) => !isClosed(item) && item.registration !== 'withdrawn' && item.invitation !== 'declined'
   const upcoming = items?.filter(isUpcoming)
@@ -401,7 +431,10 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
         {nav.map(({ key, label, Icon }) => <button type="button" key={key} disabled={busy}
           aria-current={(route.page === key || (key === 'discover' && route.page === 'posts')) && mode === 'browse' ? 'page' : undefined}
           onClick={() => move(key)}><Icon aria-hidden="true" />{label}
-          {key === 'updates' && unreadCount > 0 && <span className="rs-count" aria-label={`${unreadCount} unread`}>{unreadCount}</span>}
+          {key === 'updates' && inbox && <span className="rs-inbox-nav-counts">
+            {inbox.counts.todo > 0 && <span data-inbox="todo" className="rs-inbox-count" aria-label={`${inbox.counts.todo} pending`}>{inbox.counts.todo}</span>}
+            {inbox.counts.unread > 0 && <span data-inbox="updates" className="rs-inbox-count" aria-label={`${inbox.counts.unread} unread`}>{inbox.counts.unread}</span>}
+          </span>}
         </button>)}
       </nav>
       <div className="rs-identity"><span className="rs-avatar" aria-hidden="true">{member.name[0]}</span>
@@ -413,6 +446,7 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
         {notice && <p className="rs-notice" role="status">{notice}</p>}
         {error && <div className="rs-error rs-feedback" role="alert">{error}
           {route.id && <Button disabled={busy} onClick={() => move(route.page, route.id)}>Reload activity</Button>}
+          {route.id && route.page === 'updates' && !active && <Button onClick={() => move('updates')}>← Back to Inbox</Button>}
           {!route.id && mode === 'browse' && <Button disabled={busy} onClick={() => move(route.page)}>Try again</Button>}
         </div>}
 
@@ -531,7 +565,8 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
           </>}
         </>}
         {mode === 'browse' && route.page === 'posts' && route.id && <LocalPostDetail key={route.id}
-          id={route.id} back={() => move('posts')} createActivity={post => startForm({ post })}
+          id={route.id} replyTarget={route.reply} fromInbox={route.fromInbox}
+          back={() => move(route.fromInbox ? 'updates' : 'posts')} createActivity={post => startForm({ post })}
           viewActivity={id => move('discover', id)} />}
         {mode === 'browse' && !route.id && route.page === 'mine' && <>
           <Heading title="My Activities" />
@@ -556,27 +591,17 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
             </section>
           </> : !error && <p role="status">Loading activity…</p>}
         </>}
-        {mode === 'browse' && route.page === 'friends' && <FriendsPage
-          relationships={friends} onChange={setFriends} error={friendError} />}
+        {mode === 'browse' && route.page === 'friends' && <>
+          {route.fromInbox && <Button style="rs-back" onClick={() => move('updates')}>← Back to Inbox</Button>}
+          <FriendsPage relationships={friends} focusRequest={route.friendTarget}
+            onChange={items => { setFriends(items); setRefresh(value => value + 1) }} error={friendError} />
+        </>}
         {mode === 'browse' && !route.id && route.page === 'updates' && <>
-          <Heading title="Activity Updates">Updates for {member.name}</Heading>
-          {updates.length ? <ul className="rs-update-list">{updates.map(update => <li key={update.id}>
-            <button type="button" className="rs-button rs-update" disabled={busy} onClick={() => void showUpdate(update)}
-              aria-expanded={update.kind === 'schedule' ? openUpdate === update.id : undefined}
-              aria-controls={update.kind === 'schedule' ? `rs-update-${update.id}` : undefined}>
-              <span><strong>{update.title}</strong><span className="rs-card-meta">
-                {update.kind === 'reply' ? (update.reply_withdrawn ? 'Reply withdrawn' : 'Reply to your question')
-                  : update.changes.map(change => labels[change.field]).join(' and ') + ' changed'}
-              </span></span>
-              <span className="rs-chip" data-tone={update.read_at ? undefined : 'open'}>{update.read_at ? 'Read' : 'Unread'}</span>
-            </button>
-            {update.kind === 'schedule' && <section hidden={openUpdate !== update.id} id={`rs-update-${update.id}`}
-              className="rs-panel rs-change-preview" aria-label="Schedule update details">
-              <Changes changes={update.changes} />
-              <div className="rs-actions"><Button style="rs-primary" onClick={() => move('updates', update.activity_id)}>View activity</Button></div>
-            </section>}
-          </li>)}</ul> : updatesReady ? <p className="rs-panel rs-empty">No activity updates yet.</p>
-            : !error && <p role="status">Loading activity updates…</p>}
+          {inboxError && <div className="rs-error rs-feedback" role="alert">{inboxError}
+            <Button onClick={() => setRefresh(value => value + 1)}>Retry Inbox</Button></div>}
+          <InboxView data={inbox} busy={busy} failed={!!inboxError} returnKey={lastInboxItem.current}
+            openUpdate={openUpdate} onTask={showInboxTask} onUpdate={item => void showUpdate(item)}
+            onActivity={id => move('updates', id)} />
         </>}
       </main>
     </div>

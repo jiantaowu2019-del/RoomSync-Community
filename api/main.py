@@ -6,7 +6,7 @@ from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 import psycopg
-from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -290,12 +290,22 @@ def get_local_post(post_id: str, db: Database, member: Member):
 
 
 @app.post("/api/local-posts/{post_id}/replies", status_code=201)
-def reply_to_local_post(post_id: str, body: Content, db: Database, member: Member):
-    if lock_post(db, post_id)["withdrawn_at"]:
+def reply_to_local_post(post_id: str, body: Content, db: Database, member: Member,
+                        idempotency_key: Annotated[UUID | None, Header()] = None):
+    post = lock_post(db, post_id)
+    if idempotency_key and db.execute("""
+        SELECT 1 FROM local_post_replies WHERE post_id = %s AND author_id = %s AND request_key = %s
+    """, (post_id, member["id"], idempotency_key)).fetchone():
+        return post_view(db, member["id"], post_id)
+    if post["withdrawn_at"]:
         fail(409, "This post has been withdrawn.")
     validate_content(body.body, 1200)
-    db.execute("INSERT INTO local_post_replies (post_id, author_id, body) VALUES (%s, %s, %s)",
-               (post_id, member["id"], body.body))
+    reply = db.execute("""
+        INSERT INTO local_post_replies (post_id, author_id, body, request_key)
+        VALUES (%s, %s, %s, %s) RETURNING id
+    """, (post_id, member["id"], body.body, idempotency_key)).fetchone()
+    if post["author_id"] != member["id"]:
+        db.execute("INSERT INTO local_reply_updates (reply_id) VALUES (%s)", (reply["id"],))
     return post_view(db, member["id"], post_id)
 
 
@@ -755,18 +765,71 @@ def withdraw_reply(activity_id: str, question_id: int, reply_id: int, db: Databa
     return coordination_view(db, activity_id, member["id"])
 
 
-@app.get("/api/updates")
-def list_updates(db: Database, member: Member):
-    return db.execute(f"""
+ACTIVITY_UPDATES = f"""
         SELECT u.id, u.activity_id, u.title, u.changes, r.read_at, reply.question_id,
+               u.created_at,
                reply.withdrawn_at IS NOT NULL AS reply_withdrawn,
                CASE WHEN u.reply_id IS NULL THEN 'schedule' ELSE 'reply' END AS kind
         FROM activity_updates u JOIN update_recipients r ON r.update_id = u.id
         JOIN activities a ON a.id = u.activity_id
         {ACTIVITY_VIEWER}
         LEFT JOIN activity_replies reply ON reply.id = u.reply_id
-        WHERE r.member_id = v.id AND {ACTIVITY_ACCESS} ORDER BY u.id DESC
-    """, (member["id"],)).fetchall()
+        WHERE r.member_id = v.id AND {ACTIVITY_ACCESS}
+"""
+
+
+@app.get("/api/updates")
+def list_updates(db: Database, member: Member):
+    rows = db.execute(ACTIVITY_UPDATES + " ORDER BY u.id DESC", (member["id"],)).fetchall()
+    for row in rows:
+        row.pop("created_at")
+    return rows
+
+
+@app.get("/api/inbox")
+def inbox(db: Database, member: Member):
+    # Counts and items use the same database snapshot and recipient filters.
+    result = db.execute(f"""
+        WITH viewer AS (SELECT %s::text AS id), pending AS (
+            SELECT 'friend_request' AS kind, f.id::text AS id, m.name AS title, m.id AS sender_id,
+                   NULL::timestamptz AS starts
+            FROM friend_requests f JOIN members m ON m.id = f.sender_id, viewer v
+            WHERE f.recipient_id = v.id AND f.status = 'pending'
+            UNION ALL
+            SELECT 'activity_invitation', a.id, a.title, a.organizer_id, a.starts
+            FROM activity_invitations ai JOIN activities a ON a.id = ai.activity_id, viewer v
+            WHERE ai.member_id = v.id AND ai.declined_at IS NULL AND a.visibility = 'invite_only'
+                AND a.cancelled_at IS NULL AND a.starts > statement_timestamp()
+                AND NOT EXISTS (SELECT 1 FROM registrations r WHERE r.activity_id = a.id AND r.member_id = v.id)
+        ), activity_notices AS ({ACTIVITY_UPDATES}), local_notices AS (
+            SELECT 'local_reply' AS kind, r.id, p.id AS post_id, m.name AS author, n.read_at,
+                   r.created_at, r.withdrawn_at IS NOT NULL AS reply_withdrawn
+            FROM local_reply_updates n JOIN local_post_replies r ON r.id = n.reply_id
+            JOIN local_posts p ON p.id = r.post_id JOIN members m ON m.id = r.author_id, viewer v
+            WHERE p.author_id = v.id AND r.author_id <> v.id
+        ), notices AS (
+            SELECT to_jsonb(a) AS item, a.created_at, a.kind, a.id FROM activity_notices a
+            UNION ALL
+            SELECT to_jsonb(l), l.created_at, l.kind, l.id FROM local_notices l
+        )
+        SELECT (SELECT coalesce(jsonb_agg(p ORDER BY p.starts NULLS FIRST, p.id), '[]') FROM pending p) AS todo,
+               (SELECT coalesce(jsonb_agg(item ORDER BY created_at DESC, kind, id DESC), '[]') FROM notices) AS updates
+    """, (member["id"], member["id"])).fetchone()
+    result["counts"] = {"todo": len(result["todo"]), "unread": sum(not item["read_at"] for item in result["updates"])}
+    return result
+
+
+@app.put("/api/inbox/local-replies/{reply_id}/read")
+def read_local_reply_update(reply_id: int, db: Database, member: Member):
+    row = db.execute("""
+        UPDATE local_reply_updates n SET read_at = coalesce(n.read_at, clock_timestamp())
+        FROM local_post_replies r JOIN local_posts p ON p.id = r.post_id
+        WHERE n.reply_id = r.id AND r.id = %s AND p.author_id = %s AND r.author_id <> p.author_id
+        RETURNING n.read_at
+    """, (reply_id, member["id"])).fetchone()
+    if row is None:
+        fail(404, "Inbox update not found.")
+    return row
 
 
 @app.put("/api/updates/{update_id}/read")

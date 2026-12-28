@@ -1,12 +1,13 @@
-import { useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import { message, request, type FriendRelationship, type Member, type Visibility } from './api'
 import { Button, Heading } from './views'
 import { AccountInvite } from './accounts'
 
-export function FriendsPage({ relationships, onChange, error }: {
+export function FriendsPage({ relationships, onChange, error, focusRequest }: {
   relationships: FriendRelationship[] | undefined
   onChange: (items: FriendRelationship[]) => void
   error: string
+  focusRequest?: string
 }) {
   const [username, setUsername] = useState('')
   const [person, setPerson] = useState<Member>()
@@ -39,6 +40,13 @@ export function FriendsPage({ relationships, onChange, error }: {
   const accepted = relationships?.filter(item => item.status === 'accepted')
   const requests = relationships?.filter(item => item.status !== 'accepted')
   const existing = relationships?.find(item => item.username === person?.id)
+  const ready = !!relationships
+  const targetExists = requests?.some(item => 'friend-request-' + item.id === focusRequest)
+  useEffect(() => {
+    if (ready && focusRequest) {
+      (document.getElementById(focusRequest) ?? document.getElementById('friend-requests'))?.focus()
+    }
+  }, [ready, targetExists, focusRequest])
   return <>
     <Heading title="Friends" />
     {notice && <p className="rs-notice" role="status">{notice}</p>}
@@ -64,10 +72,11 @@ export function FriendsPage({ relationships, onChange, error }: {
     </section>
     <AccountInvite />
     <section className="rs-panel rs-friends-section" aria-labelledby="friend-requests">
-      <h2 id="friend-requests">Requests</h2>
+      <h2 id="friend-requests" tabIndex={-1}>Requests</h2>
       {!requests ? <p role="status">Loading requests…</p>
         : requests.length === 0 ? <p className="rs-muted">No requests.</p>
-        : <ul className="rs-friends-list">{requests.map(item => <li key={item.id} className="rs-friend-row">
+        : <ul className="rs-friends-list">{requests.map(item => <li key={item.id} className="rs-friend-row"
+          id={'friend-request-' + item.id} tabIndex={-1}>
           <span><strong>{item.name}</strong> <span className="rs-muted">@{item.username}</span></span>
           {item.status === 'pending' && item.incoming ? <div className="rs-actions">
             <Button disabled={busy} onClick={() => answer(item.id, 'accepted')}>Accept {item.name}</Button>

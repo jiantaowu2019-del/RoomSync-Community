@@ -89,8 +89,9 @@ export function LocalPosts({ states, state, county, open }: {
   </section>
 }
 
-export function LocalPostDetail({ id, back, createActivity, viewActivity }: {
+export function LocalPostDetail({ id, back, createActivity, viewActivity, replyTarget, fromInbox }: {
   id: string; back: () => void; createActivity: (post: LocalPost) => void; viewActivity: (id: string) => void
+  replyTarget?: string; fromInbox: boolean
 }) {
   const endpoint = 'local-posts/' + id
   const [post, setPost] = useState<LocalThread>()
@@ -99,6 +100,7 @@ export function LocalPostDetail({ id, back, createActivity, viewActivity }: {
   const [retry, setRetry] = useState(0)
   const [busy, setBusy] = useState(false)
   const pending = useRef(false)
+  const pendingReply = useRef<{ body: string; key: string } | undefined>(undefined)
   useWithdrawalClock(post ? [post, ...post.replies] : [])
 
   useEffect(() => {
@@ -109,14 +111,23 @@ export function LocalPostDetail({ id, back, createActivity, viewActivity }: {
     return () => { current = false }
   }, [endpoint, retry])
 
-  async function write(suffix: string, method: 'POST' | 'DELETE', success: string, body?: string) {
+  const ready = !!post
+  const hasReply = post?.replies.some(reply => 'reply-' + reply.id === replyTarget)
+  useEffect(() => {
+    if (ready && replyTarget) {
+      (document.getElementById(replyTarget) ?? document.getElementById('local-replies-heading'))?.focus()
+    }
+  }, [ready, replyTarget, hasReply])
+
+  async function write(suffix: string, method: 'POST' | 'DELETE', success: string, body?: string, key?: string) {
     if (pending.current) return false
     pending.current = true
     setBusy(true)
     setError('')
     setNotice('')
     try {
-      setPost(await request<LocalThread>(endpoint + suffix, method, body === undefined ? undefined : { body }))
+      setPost(await request<LocalThread>(endpoint + suffix, method, body === undefined ? undefined : { body },
+        key ? { 'Idempotency-Key': key } : undefined))
       setNotice(success)
       return true
     } catch (failure) {
@@ -128,8 +139,15 @@ export function LocalPostDetail({ id, back, createActivity, viewActivity }: {
     }
   }
 
+  async function sendReply(body: string) {
+    if (pendingReply.current?.body !== body) pendingReply.current = { body, key: crypto.randomUUID() }
+    const saved = await write('/replies', 'POST', 'Reply posted.', body, pendingReply.current.key)
+    if (saved) pendingReply.current = undefined
+    return saved
+  }
+
   return <>
-    <Button style="rs-back" onClick={back}>← Back to Local Posts</Button>
+    <Button style="rs-back" onClick={back}>{fromInbox ? '← Back to Inbox' : '← Back to Local Posts'}</Button>
     {notice && <p className="rs-notice" role="status">{notice}</p>}
     {error && <p className="rs-error" role="alert">{error}</p>}
     {!post ? (error ? <Button onClick={() => setRetry(value => value + 1)}>Retry post</Button>
@@ -147,9 +165,11 @@ export function LocalPostDetail({ id, back, createActivity, viewActivity }: {
         </div>
       </article>
       <section className="rs-panel rs-discussion rs-description" aria-labelledby="local-replies-heading">
-        <h2 id="local-replies-heading">Replies</h2>
+        <h2 id="local-replies-heading" tabIndex={-1}>Replies</h2>
+        {replyTarget && !hasReply && <p className="rs-muted">This reply is no longer available.</p>}
         {post.replies.length ? <ul className="rs-replies" aria-label="Local post replies">
-          {post.replies.map(reply => <li key={reply.id}>
+          {post.replies.map(reply => <li key={reply.id} id={'reply-' + reply.id} tabIndex={-1}
+            data-target={replyTarget === 'reply-' + reply.id || undefined}>
             <PostHeader post={reply} />
             <p className={reply.withdrawn ? 'rs-muted' : 'rs-member-text'} dir="auto">{reply.body ?? 'Reply withdrawn'}</p>
             {canWithdraw(reply) && <Button style="rs-danger" disabled={busy}
@@ -157,7 +177,7 @@ export function LocalPostDetail({ id, back, createActivity, viewActivity }: {
           </li>)}
         </ul> : <p className="rs-muted">No replies yet.</p>}
         {!post.withdrawn && <ContentEditor label="Your reply" submitLabel="Post reply" busy={busy}
-          save={body => write('/replies', 'POST', 'Reply posted.', body)} />}
+          save={sendReply} />}
       </section>
     </>}
   </>

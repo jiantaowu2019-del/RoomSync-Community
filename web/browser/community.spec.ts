@@ -126,10 +126,10 @@ test('two members publish, join, reschedule, read and cancel against the local A
   await hostButton('Save and notify 2').click()
   await expect(host.getByText('Activity updated. Notified 2 registered members.')).toBeVisible()
   await expect(host.getByRole('heading', { name: 'Roster · 2 registered' })).toBeVisible()
-  await hostButton('Activity Updates').click()
-  await expect(host.getByText('No activity updates yet.')).toBeVisible()
+  await hostButton('Inbox').click()
+  await expect(host.getByText('No updates yet.')).toBeVisible()
 
-  await guest.getByRole('button', { name: /Activity Updates/ }).click()
+  await guest.getByRole('button', { name: /Inbox/ }).click()
   const update = guest.getByRole('button', { name: /Sunday Community Lunch/ })
   await expect(update.getByText('Unread', { exact: true })).toBeVisible()
   await capture(guest, '07-participant-unread')
@@ -213,7 +213,7 @@ test('a reply opens the original question and the registered participant sees cu
   await capture(host, '12-coordination-organizer')
   expect(await (await host.request.get('/api/updates')).json()).toEqual([])
 
-  await guest.getByRole('button', { name: /Activity Updates/ }).click()
+  await guest.getByRole('button', { name: /Inbox/ }).click()
   const inboxReply = guest.getByRole('button', { name: /Beginner Badminton.*Reply to your question/ })
   await expect(inboxReply.getByText('Unread', { exact: true })).toBeVisible()
   await capture(guest, '13-coordination-reply-notice')
@@ -229,7 +229,7 @@ test('a reply opens the original question and the registered participant sees cu
   await guest.keyboard.press('Enter')
   await expect(guest.getByText('Registration confirmed.')).toBeVisible()
   await expect(guestButton('Cancel registration')).toBeVisible()
-  await guestButton('← Back to Activity Updates').click()
+  await guestButton('← Back to Inbox').click()
   await expect(inboxReply.getByText('Read', { exact: true })).toBeVisible()
 
   await host.reload()
@@ -255,7 +255,7 @@ test('a reply opens the original question and the registered participant sees cu
   await expect(guestButton('Cancel registration')).toBeVisible()
   await capture(guest, '15-coordination-registered-current-arrangements')
 
-  await guest.getByRole('button', { name: /Activity Updates/ }).click()
+  await guest.getByRole('button', { name: /Inbox/ }).click()
   const schedule = guest.getByRole('button', { name: /Beginner Badminton.*changed/ })
   await expect(schedule.getByText('Unread', { exact: true })).toBeVisible()
   await expect(inboxReply.getByText('Read', { exact: true })).toBeVisible()
@@ -367,7 +367,7 @@ test('shared activities return after sign-in and keep attendance and Ledger acti
     expect(await history.locator('.rs-card-title').allTextContents()).toEqual(
       joined.filter(item => !isUpcoming(item)).sort((a, b) => byStart(b, a)).map(item => item.title))
     await capture(guest, '19-my-activities-schedule-unread')
-    await guest.getByRole('button', { name: /Activity Updates/ }).click()
+    await guest.getByRole('button', { name: /Inbox/ }).click()
     const mapNotice = guest.getByRole('button', { name: /Community Badminton Practice.*Meeting map link changed/ })
     await expect(mapNotice.getByText('Unread', { exact: true })).toBeVisible()
     await mapNotice.click()

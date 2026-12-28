@@ -39,6 +39,13 @@ export type Change = { field: 'starts' | 'place'; before: string; after: string 
 export type Update = {
   id: number; activity_id: string; title: string; changes: Change[]; read_at: string | null
 } & ({ kind: 'schedule'; question_id: null } | { kind: 'reply'; question_id: number; reply_withdrawn: boolean })
+export type InboxUpdate = Update | {
+  kind: 'local_reply'; id: number; post_id: string; author: string; read_at: string | null; reply_withdrawn: boolean
+}
+export type InboxTask = {
+  kind: 'friend_request' | 'activity_invitation'; id: string; title: string; sender_id: string
+}
+export type Inbox = { todo: InboxTask[]; updates: InboxUpdate[]; counts: { todo: number; unread: number } }
 export type DiscussionText = {
   body: string | null; created_at: string; author: string
   withdrawn: boolean; withdraw_until: string | null
@@ -75,10 +82,10 @@ export class ApiError extends Error {
 export const message = (error: unknown) => error instanceof ApiError
   ? error.message : 'Unable to connect to the local service. Try again.'
 
-export async function request<T>(path: string, method = 'GET', data?: unknown): Promise<T> {
+export async function request<T>(path: string, method = 'GET', data?: unknown, headers?: Record<string, string>): Promise<T> {
   const result = await fetch('/api/' + path, {
     method,
-    headers: data === undefined ? undefined : { 'Content-Type': 'application/json' },
+    headers: data === undefined ? headers : { 'Content-Type': 'application/json', ...headers },
     body: data === undefined ? undefined : JSON.stringify(data),
   })
   if (!result.ok) {

@@ -133,7 +133,7 @@ test('a public Queens activity can be repeated from history with a fresh private
     await expect(joinedCard.getByText('View activity →', { exact: true })).toBeVisible()
     await capture(guest, '01-upcoming-with-unread-change')
     await joinedCard.getByRole('button', { name: 'View schedule changes', exact: true }).click()
-    await expect(heading(guest, 'Activity Updates')).toBeVisible()
+    await expect(heading(guest, 'Inbox')).toBeVisible()
     const review = guest.getByRole('region', { name: 'Schedule update details' })
     await expect(review.getByText(firstLocation, { exact: true })).toBeVisible()
     await expect(review.getByText(updatedLocation, { exact: true })).toBeVisible()
