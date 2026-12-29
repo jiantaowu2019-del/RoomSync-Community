@@ -131,6 +131,7 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
     const targetTab = page === 'mine' ? myTab : undefined
     const { reply, fromInbox = false, friendTarget, meetup = false } = target
     setRoute({ page, id, question, tab: targetTab, reply, fromInbox, friendTarget, meetup })
+    if (!id) setActivity(null)
     if (targetTab) setTab(targetTab)
     const query = new URLSearchParams()
     if (targetTab && targetTab !== 'Joined') query.set('tab', targetTab.toLowerCase())
@@ -159,6 +160,7 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
     const back = () => {
       const location = readRoute()
       setRoute(location)
+      if (!location.id) setActivity(null)
       if (location.tab) setTab(location.tab)
       setMode('browse')
       setError('')
@@ -509,7 +511,7 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
           <Button style="rs-back" onClick={() => move(route.page)}>← Back to {backLabel}</Button>
           <ActivityHeader item={active} organizer={active.organizer} visibility={active.visibility} />
           <div className="rs-detail-grid">
-            <Facts item={active} region={active.region_name}
+            <Facts item={active} region={active.region_name} showDirections
               availability={`${active.active_count} registered${isClosed(active) ? '' : ` · ${spots(active)} spots left`}`} />
             <section className="rs-panel rs-join" aria-label="Activity actions">
               <div><Chip item={active} member={member} /></div>

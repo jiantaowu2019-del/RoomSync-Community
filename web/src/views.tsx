@@ -94,11 +94,32 @@ export function ActivityHeader({ item, organizer, preview = false, visibility = 
   </div>
 }
 
-export function Facts({ item, availability, region }: { item: Draft; availability: string; region?: string | null }) {
+export function LocationLinks({ destination, region, mapUrl, mapLabel = 'Open map' }: {
+  destination?: string; region?: string | null; mapUrl: string | null; mapLabel?: string
+}) {
+  let directions: string | undefined
+  const address = destination?.trim()
+  if (address) {
+    const hasZip = /\b\d{5}(?:-\d{4})?(?:,?\s+(?:USA|United States))?$/i.test(address)
+    const needsRegion = region && !hasZip && !address.toLowerCase().includes(region.toLowerCase())
+    const params = new URLSearchParams({ api: '1', destination: needsRegion ? address + ', ' + region : address })
+    directions = 'https://www.google.com/maps/dir/?' + params
+  }
+  if (!directions && !mapUrl) return null
+  return <div className="rs-map-actions">
+    {directions && <a className="rs-map-link" href={directions} target="_blank"
+      rel="noopener noreferrer">Get Directions</a>}
+    {mapUrl && <a className="rs-map-link" href={mapUrl} target="_blank" rel="noopener noreferrer">{mapLabel}</a>}
+  </div>
+}
+
+export function Facts({ item, availability, region, showDirections = false }: {
+  item: Draft; availability: string; region?: string | null; showDirections?: boolean
+}) {
   return <section className="rs-panel" aria-label="Activity time, location and capacity"><dl className="rs-info">
     <div><dt>Time</dt><dd>{time(item.starts)}</dd></div>
     <div><dt>Location</dt><dd>{item.place}
-      {item.map_url && <a className="rs-map-link" href={item.map_url} target="_blank" rel="noopener noreferrer">Open map</a>}
+      <LocationLinks destination={showDirections ? item.place : undefined} region={region} mapUrl={item.map_url} />
     </dd></div>
     {region && <div><dt>Region</dt><dd>{region}</dd></div>}
     <div><dt>Spots</dt><dd>{availability}</dd></div>

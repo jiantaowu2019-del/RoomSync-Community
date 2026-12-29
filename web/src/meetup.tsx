@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { message, request, type Activity } from './api'
-import { Button } from './views'
+import { Button, LocationLinks } from './views'
 
 type Meetup = {
   meeting_point: string
@@ -86,8 +86,8 @@ export function MeetupCard({ activity, host, focus }: { activity: Activity; host
     {card && <>
       <dl className="rs-info rs-meetup-info">
         {focus && <div><dt>Location</dt><dd>{activity.place}
-          {activity.map_url && <a className="rs-map-link" href={activity.map_url} target="_blank"
-            rel="noopener noreferrer">Meet-up map</a>}
+          <LocationLinks destination={activity.place} region={activity.region_name}
+            mapUrl={activity.map_url} mapLabel="Meet-up map" />
         </dd></div>}
         <div><dt>Meet at</dt><dd className="rs-member-text" dir="auto">{card.meeting_point || 'Meeting point pending'}</dd></div>
         {card.recognition && <div><dt>Look for</dt><dd className="rs-member-text" dir="auto">{card.recognition}</dd></div>}
