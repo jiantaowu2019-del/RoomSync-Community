@@ -21,8 +21,10 @@ from .attendance import activity_calendar, configured_ledger_origin, https_map_u
 from .discussion import validate_content, withdraw_content
 from .friends import find_member, friend_requests, respond_to_friend_request, send_friend_request, validate_invitees
 from .local_posts import POSTS, lock_post, post_view
+from .meetup import MEETUP_TODAY, MeetupDraft, meetup_access, meetup_view, reset_arrivals
 from .moderation import DecisionDraft, ReportDraft, decide, file_report, is_reviewer, own_reports, queue, require_reviewer
 from .setup import DEFAULT_DSN
+from .venue_photo import read_venue_photo, venue_jpeg
 
 app = FastAPI(title="RoomSync Community")
 SESSION = "roomsync_community_session"
@@ -403,7 +405,7 @@ ACTIVITY_ACCESS = "(a.visibility = 'public' OR a.organizer_id = v.id OR ai.membe
 ACTIVITIES = f"""
     SELECT a.id, a.title, a.kind, a.starts, a.place, a.map_url, a.capacity, a.note, a.organizer_id,
            a.revision, a.cancelled_at IS NOT NULL AS cancelled,
-           a.starts <= statement_timestamp() AS started, m.name AS organizer,
+           a.starts <= statement_timestamp() AS started, m.name AS organizer, ({MEETUP_TODAY}) AS meetup_today,
            seat_count.active_count, mine.registration, mine.last_cancelled_at,
            a.county_id, c.state_id, c.name || ', ' || s.name AS region_name, a.visibility,
            o.status AS outcome, o.summary AS outcome_summary,
@@ -528,7 +530,7 @@ def publish(body: Publication, db: Database, member: Member):
 def lock_activity(db, activity_id, member_id, *, organizer=False, read=False):
     lock = "SHARE" if read else "UPDATE"
     activity = db.execute(f"""
-        SELECT a.*
+        SELECT a.*, ({MEETUP_TODAY}) AS meetup_today
         FROM activities a {ACTIVITY_VIEWER}
         WHERE a.id = %s AND {ACTIVITY_ACCESS} FOR {lock} OF a
     """, (member_id, activity_id)).fetchone()
@@ -696,6 +698,8 @@ def edit(activity_id: str, body: Edit, db: Database, member: Member):
         UPDATE activities SET title = %s, kind = %s, starts = %s, place = %s, map_url = %s, capacity = %s,
                               note = %s, county_id = %s, revision = revision + 1 WHERE id = %s
     """, (body.title, body.kind, body.starts, body.place, map_url, body.capacity, body.note, county_id, activity_id))
+    if any(change["field"] in ("starts", "place", "region") for change in changes):
+        reset_arrivals(db, activity_id)
     if changes and active:
         record_activity_update(db, activity_id, body.revision + 1, body.title, changes, active)
     return {"activity": activity_view(db, member["id"], activity_id), "notified": len(active) if changes else 0}
@@ -710,6 +714,78 @@ def calendar_download(activity_id: str, request: Request, db: Database, member: 
     url = f"{request.base_url}#/discover/{activity_id}"
     return Response(activity_calendar(activity, url), media_type="text/calendar",
                     headers={"Content-Disposition": 'attachment; filename="roomsync-activity.ics"'})
+
+
+@app.get("/api/activities/{activity_id}/meet-up")
+def get_meetup(activity_id: str, db: Database, member: Member):
+    activity = lock_activity(db, activity_id, member["id"], read=True)
+    host, registration_id = meetup_access(db, activity, member["id"])
+    return meetup_view(db, activity, host, registration_id)
+
+
+@app.put("/api/activities/{activity_id}/meet-up")
+def save_meetup(activity_id: str, body: MeetupDraft, db: Database, member: Member):
+    activity = lock_activity(db, activity_id, member["id"], organizer=True)
+    meetup_access(db, activity, member["id"])
+    db.execute("""
+        INSERT INTO activity_meetups (activity_id, meeting_point, recognition) VALUES (%s, %s, %s)
+        ON CONFLICT (activity_id) DO UPDATE
+        SET meeting_point = excluded.meeting_point, recognition = excluded.recognition
+    """, (activity_id, body.meeting_point, body.recognition))
+    return meetup_view(db, activity, True, None)
+
+
+@app.put("/api/activities/{activity_id}/meet-up/arrival")
+def mark_meetup_arrival(activity_id: str, db: Database, member: Member):
+    activity = lock_activity(db, activity_id, member["id"])
+    host, registration_id = meetup_access(db, activity, member["id"])
+    if not activity["meetup_today"]:
+        fail(409, "Arrival is available on the day of the activity, New York time.")
+    if host:
+        db.execute("""
+            INSERT INTO activity_meetups (activity_id, host_arrived) VALUES (%s, true)
+            ON CONFLICT (activity_id) DO UPDATE SET host_arrived = true
+        """, (activity_id,))
+    else:
+        db.execute("INSERT INTO activity_arrivals VALUES (%s) ON CONFLICT DO NOTHING", (registration_id,))
+    return meetup_view(db, activity, host, registration_id)
+
+
+@app.put("/api/activities/{activity_id}/meet-up/photo")
+def save_venue_photo(activity_id: str, db: Database, member: Member,
+                     upload: Annotated[bytearray, Depends(read_venue_photo, scope="function")]):
+    activity = lock_activity(db, activity_id, member["id"], organizer=True)
+    meetup_access(db, activity, member["id"])
+    jpeg = venue_jpeg(upload)
+    db.execute("""
+        INSERT INTO activity_venue_photos (activity_id, version, jpeg) VALUES (%s, %s, %s)
+        ON CONFLICT (activity_id) DO UPDATE SET version = excluded.version, jpeg = excluded.jpeg
+        WHERE activity_venue_photos.jpeg <> excluded.jpeg
+    """, (activity_id, uuid4(), jpeg))
+    return meetup_view(db, activity, True, None)
+
+
+@app.delete("/api/activities/{activity_id}/meet-up/photo")
+def remove_venue_photo(activity_id: str, db: Database, member: Member):
+    activity = lock_activity(db, activity_id, member["id"], organizer=True)
+    meetup_access(db, activity, member["id"])
+    db.execute("DELETE FROM activity_venue_photos WHERE activity_id = %s", (activity_id,))
+    return meetup_view(db, activity, True, None)
+
+
+@app.get("/api/activities/{activity_id}/meet-up/photo/{version}")
+def get_venue_photo(activity_id: str, version: UUID, db: Database, member: Member):
+    activity = lock_activity(db, activity_id, member["id"], read=True)
+    meetup_access(db, activity, member["id"])
+    photo = db.execute("""
+        SELECT jpeg FROM activity_venue_photos WHERE activity_id = %s AND version = %s
+    """, (activity_id, version)).fetchone()
+    if not photo:
+        fail(404, "Venue photo not found.")
+    return Response(photo["jpeg"], media_type="image/jpeg", headers={
+        "X-Content-Type-Options": "nosniff",
+        "Cross-Origin-Resource-Policy": "same-origin",
+    })
 
 
 def ledger_reference(db, activity_id, origin):

@@ -1,5 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+from io import BytesIO
 import os
 from pathlib import Path
 from threading import Barrier
@@ -9,6 +10,7 @@ from uuid import uuid4
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
+from PIL import Image, PngImagePlugin
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
@@ -66,6 +68,155 @@ def publish(host, **changes):
 
 def updates(client):
     return client.get("/api/updates").json()
+
+
+def test_meetup_is_restricted_and_arrivals_are_separate_from_registration(clients, isolated_database, monkeypatch):
+    host, zhou, lin = clients
+    monkeypatch.setenv("ROOMSYNC_LEDGER_ORIGIN", "http://localhost:8000")
+    details = {"meeting_point": "East entrance / Court 4", "recognition": "蓝色球包"}
+    _, url, _ = publish(host, title="Queens badminton")
+    card = url + "/meet-up"
+    ledger = url + "/ledger"
+    assert host.put(ledger, json={"group_id": 45}).status_code == 200
+    assert host.put(card, json=details).status_code == 200
+    assert zhou.put(url + "/registration").status_code == 200
+    assert lin.get(card).status_code == 404
+    public = lin.get(url).json()
+    assert all(key not in public for key in ("meeting_point", "recognition", "participants", "host_arrived"))
+    assert zhou.put(card, json=details).status_code == 403
+    assert zhou.put(card + "/arrival").status_code == 409
+    assert host.put(card + "/arrival").status_code == 409
+    baseline = zhou.get(url).json()
+
+    with psycopg.connect(isolated_database) as db:
+        db.execute("UPDATE activities SET starts = clock_timestamp() WHERE id = %s", (baseline["id"],))
+    assert host.put(card + "/arrival").json()["host_arrived"]
+    for _ in range(2):
+        response = zhou.put(card + "/arrival")
+        assert response.status_code == 200
+        assert response.json() == {
+            **details, "host_arrived": True, "my_arrived": True, "arrival_open": True, "photo_version": None,
+        }
+    assert lin.put(card + "/arrival").status_code == 404
+    [participant] = host.get(card).json()["participants"]
+    assert participant["name"] == "Zhou"
+    assert participant["arrived"]
+    activity = zhou.get(url).json()
+    assert activity["registration"] == "joined"
+    assert activity["active_count"] == 1
+    assert activity["outcome"] is None
+    assert activity["revision"] == baseline["revision"]
+    assert host.get(ledger).json()["link"]["group_id"] == 45
+    assert updates(zhou) == []
+
+
+def test_meetup_rechecks_registration_and_handles_official_activity_changes(clients, isolated_database):
+    host, zhou, lin = clients
+    body, url, _ = publish(host, title="Queens badminton")
+    card = url + "/meet-up"
+    assert host.put(card, json={"meeting_point": "Court 4"}).status_code == 200
+    joined = zhou.put(url + "/registration").json()
+    # Set an arrival on this registration to check that a later signup starts clean.
+    with psycopg.connect(isolated_database) as db:
+        db.execute("""
+            INSERT INTO activity_arrivals
+            SELECT id FROM registrations WHERE activity_id = %s AND member_id = 'zhou'
+        """, (joined["id"],))
+        db.execute("UPDATE activity_meetups SET host_arrived = true WHERE activity_id = %s", (joined["id"],))
+    assert zhou.get(card).json()["my_arrived"]
+    assert zhou.delete(url + "/registration").status_code == 200
+    assert zhou.get(card).status_code == 404
+    assert host.get(card).json()["participants"] == []
+    assert zhou.put(url + "/registration").status_code == 200
+    assert not zhou.get(card).json()["my_arrived"]
+
+    edit = {**body, "place": "Queens Community Sports Center", "revision": host.get(url).json()["revision"]}
+    assert host.patch(url, json=edit).json()["review"]["count"] == 1
+    assert zhou.get(card).json()["host_arrived"]
+    change = host.patch(url, json={**edit, "confirm": True})
+    assert change.json()["notified"] == 1
+    assert change.json()["activity"]["place"] == edit["place"]
+    assert not zhou.get(card).json()["host_arrived"]
+    assert zhou.get(card).json()["meeting_point"] == "Court 4"
+    assert host.post(url + "/cancel").status_code == 200
+    for member in (host, zhou, lin):
+        assert member.get(card).status_code == 404
+        assert member.put(card + "/arrival").status_code == 404
+    notices = updates(zhou)
+    assert sorted(notice["kind"] for notice in notices) == ["cancellation", "schedule"]
+    assert updates(lin) == []
+
+
+def test_venue_photo_is_normalized_and_every_version_requires_a_current_registration(clients):
+    host, zhou, lin = clients
+    _, url, _ = publish(host, title="Queens sports hall")
+    card = url + "/meet-up"
+    endpoint = card + "/photo"
+    assert zhou.put(url + "/registration").status_code == 200
+    png = BytesIO()
+    text = PngImagePlugin.PngInfo()
+    text.add_text("Comment", "Private synthetic image metadata")
+    Image.new("RGBA", (2_400, 1_200), "#3774af").save(png, "PNG", pnginfo=text)
+    photo = png.getvalue()
+    assert zhou.put(endpoint, content=photo).status_code == 403
+    assert lin.delete(endpoint).status_code == 403
+    uploaded = host.put(endpoint, content=photo)
+    assert uploaded.status_code == 200
+    version = uploaded.json()["photo_version"]
+    assert host.put(endpoint, content=photo).json()["photo_version"] == version
+    direct = endpoint + "/" + version
+    assert "photo_version" not in lin.get(url).json()
+    assert lin.get(card).status_code == 404
+    assert lin.get(direct).status_code == 404
+    assert TestClient(app).get(direct).status_code == 401
+    served = zhou.get(direct)
+    assert served.status_code == 200
+    assert served.headers["content-type"] == "image/jpeg"
+    assert served.headers["cache-control"] == "no-store"
+    assert served.headers["cross-origin-resource-policy"] == "same-origin"
+    assert served.headers["x-content-type-options"] == "nosniff"
+    with Image.open(BytesIO(served.content)) as result:
+        assert result.size == (1_280, 640)
+        assert result.format == "JPEG"
+        assert not result.getexif()
+        assert not {"comment", "icc_profile", "exif", "xmp"}.intersection(result.info)
+
+    assert host.put(endpoint, content=b'<svg xmlns="http://www.w3.org/2000/svg"/>').status_code == 422
+    assert host.put(endpoint, content=photo[:60]).status_code == 422
+    assert host.put(endpoint, content=b"0" * (4 * 1024 * 1024 + 1)).status_code == 413
+    too_wide = BytesIO()
+    Image.new("RGB", (8_001, 1)).save(too_wide, "PNG")
+    assert host.put(endpoint, content=too_wide.getvalue()).status_code == 413
+    animated = BytesIO()
+    Image.new("RGB", (10, 10), "red").save(
+        animated, "PNG", save_all=True, append_images=[Image.new("RGB", (10, 10), "blue")], duration=100,
+    )
+    assert host.put(endpoint, content=animated.getvalue()).status_code == 422
+    assert zhou.get(direct).status_code == 200
+
+    assert zhou.delete(url + "/registration").status_code == 200
+    assert zhou.get(direct).status_code == 404
+    assert zhou.put(url + "/registration").status_code == 200
+    assert zhou.get(direct).status_code == 200
+    replacement = BytesIO()
+    exif = Image.Exif()
+    exif[274] = 6
+    exif[270] = "Synthetic private description"
+    Image.new("RGB", (100, 50), "orange").save(replacement, "JPEG", exif=exif)
+    new_version = host.put(endpoint, content=replacement.getvalue()).json()["photo_version"]
+    new_direct = endpoint + "/" + new_version
+    assert new_version != version
+    assert zhou.get(direct).status_code == 404
+    with Image.open(BytesIO(zhou.get(new_direct).content)) as result:
+        assert result.size == (50, 100)
+        assert not result.getexif()
+    assert host.delete(endpoint).json()["photo_version"] is None
+    assert zhou.get(new_direct).status_code == 404
+    restored_version = host.put(endpoint, content=photo).json()["photo_version"]
+    assert host.post(url + "/cancel").status_code == 200
+    for member in (host, zhou, lin):
+        assert member.get(endpoint + "/" + restored_version).status_code == 404
+    assert host.put(endpoint, content=photo).status_code == 404
 
 
 def test_publish_idempotency_and_discovery(clients):

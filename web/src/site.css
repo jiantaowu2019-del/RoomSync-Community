@@ -54,6 +54,13 @@ body { margin: 0; }
   #rs-activity-concept .rs-nav button svg { display: none; }
 }
 #rs-activity-concept .rs-map-link { display: block; width: fit-content; color: var(--rs-accent); }
+#rs-activity-concept .rs-meetup { display: grid; gap: 10px; border-inline-start: 4px solid var(--rs-accent); }
+#rs-activity-concept .rs-meetup > .rs-button { justify-self: start; }
+#rs-activity-concept .rs-meetup-arrival { display: grid; gap: 6px; }
+#rs-activity-concept .rs-venue-photo { display: grid; gap: 4px; margin: 0; width: fit-content; max-width: 100%; }
+#rs-activity-concept .rs-venue-photo img { display: block; max-width: min(100%, 480px); max-height: 300px; border-radius: 8px; }
+#rs-activity-concept .rs-venue-photo figcaption { color: var(--rs-muted); font-size: 12px; }
+#rs-activity-concept .rs-meetup-photo-form { border-top: 1px solid var(--rs-line); padding-top: 10px; }
 #rs-activity-concept .rs-region-filter { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-bottom: 10px; }
 #rs-activity-concept .rs-region-actions { margin-bottom: 10px; }
 #rs-activity-concept .rs-region-actions:empty { display: none; }

@@ -47,7 +47,7 @@ def initialize(db, fixtures=False):
     first_account_setup = db.execute("SELECT to_regclass('account_credentials') IS NULL").fetchone()[0]
     for filename in ("schema.sql", "categories.sql", "coordination.sql", "attendance.sql", "regions.sql", "invitations.sql",
                      "local_posts.sql", "accounts.sql", "inbox.sql", "moderation.sql", "cancellation_updates.sql",
-                     "activity_follow_through.sql"):
+                     "activity_follow_through.sql", "meetup.sql"):
         db.execute(Path(__file__).with_name(filename).read_text(encoding="utf-8"))
     if first_account_setup:
         # These existing identities could sign in before credentials moved into PostgreSQL.

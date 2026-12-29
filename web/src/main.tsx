@@ -12,6 +12,7 @@ import { AudiencePicker, FriendsPage } from './friends'
 import { LocalPostDetail, LocalPosts } from './localPosts'
 import { MyReports, ReviewQueue } from './reports'
 import { OutcomePanel } from './outcome'
+import { MeetupCard } from './meetup'
 import { AccountInvite, AuthEntry, SignedInInvitation, finishRegistration, readAccountInvitation } from './accounts'
 import { ActivityForm, ActivityHeader, blankDraft, Button, Cards, Changes, Chip, Description, Facts, Filter,
   Heading, Hero, isClosed, spots, time, toLocalInput, type FormDraft } from './views'
@@ -44,6 +45,7 @@ const readRoute = () => {
     question: Number.isSafeInteger(question) ? question : undefined, tab,
     reply: page === 'posts' && /^reply-[1-9]\d*$/.test(target ?? '') ? target : undefined,
     fromInbox: params.get('from') === 'inbox',
+    meetup: params.get('focus') === 'meet-up',
     friendTarget: /^friend-request-[1-9]\d*$/.test(params.get('focus') ?? '') ? params.get('focus')! : undefined }
 }
 
@@ -124,16 +126,17 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
   const lastInboxItem = useRef<string | null>(null)
 
   function move(page: Section, id = '', question?: number, myTab = tab, target: {
-    reply?: string; fromInbox?: boolean; friendTarget?: string
+    reply?: string; fromInbox?: boolean; friendTarget?: string; meetup?: boolean
   } = {}) {
     const targetTab = page === 'mine' ? myTab : undefined
-    const { reply, fromInbox = false, friendTarget } = target
-    setRoute({ page, id, question, tab: targetTab, reply, fromInbox, friendTarget })
+    const { reply, fromInbox = false, friendTarget, meetup = false } = target
+    setRoute({ page, id, question, tab: targetTab, reply, fromInbox, friendTarget, meetup })
     if (targetTab) setTab(targetTab)
     const query = new URLSearchParams()
     if (targetTab && targetTab !== 'Joined') query.set('tab', targetTab.toLowerCase())
     if (fromInbox) query.set('from', 'inbox')
     if (friendTarget) query.set('focus', friendTarget)
+    if (meetup) query.set('focus', 'meet-up')
     const hash = '#/' + (page === 'updates' ? 'inbox' : page) + (id ? '/' + id : '')
       + (question ? '/question-' + question : reply ? '/' + reply : '') + (query.size ? '?' + query : '')
     if (location.hash !== hash) history.pushState(null, '', hash)
@@ -142,7 +145,7 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
     setNotice('')
     setError('')
     setRefresh(value => value + 1)
-    if (!question && !reply && !friendTarget && !(page === 'updates' && !id && lastInboxItem.current)) focusPage()
+    if (!question && !reply && !friendTarget && !meetup && !(page === 'updates' && !id && lastInboxItem.current)) focusPage()
   }
 
   function focusPage() {
@@ -161,7 +164,7 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
       setError('')
       setNotice('')
       setConfirmation(undefined)
-      if (!location.question && !location.reply && !location.friendTarget
+      if (!location.question && !location.reply && !location.friendTarget && !location.meetup
         && !(location.page === 'updates' && !location.id && lastInboxItem.current)) focusPage()
     }
     window.addEventListener('hashchange', back)
@@ -418,6 +421,11 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
     return update && <Button disabled={busy} onClick={() => void showUpdate(update, true)}>View schedule changes</Button>
   }
 
+  function meetupAction(item: Activity) {
+    if (item.cancelled || (item.organizer_id !== member.id && item.registration !== 'joined')) return null
+    return <Button onClick={() => move('mine', item.id, undefined, tab, { meetup: true })}>Meet-up Card</Button>
+  }
+
   function showMine() {
     move('mine', '', undefined, 'Joined')
   }
@@ -537,6 +545,8 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
               <Button disabled={busy} onClick={() => setConfirmation(undefined)}>Back</Button>
             </div>
           </section>}
+          {!active.cancelled && (host || joined) && <MeetupCard key={'meet-up-' + active.id}
+            activity={active} host={host} focus={route.meetup} />}
           <Description note={active.note} />
           {!active.cancelled && isClosed(active) && <OutcomePanel key={'outcome-' + active.id} activity={active}
             canEdit={!!host} disabled={busy} onSaved={updated => setActivity(current => current?.id === updated.id ? updated : current)}
@@ -590,12 +600,14 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
               <div className="rs-section-title"><h2 id="upcoming-title">Upcoming</h2></div>
               <Cards items={upcoming} member={member} changed={changed} open={id => move('mine', id)}
                 nextStep={item => item.invitation === 'invited' && item.registration !== 'joined' ? 'Review invitation' : 'View activity'}
-                actions={scheduleAction} empty={tab === 'Invited' ? 'No upcoming invitations.' : 'No upcoming activities.'} />
+                actions={item => <>{meetupAction(item)}{scheduleAction(item)}</>}
+                empty={tab === 'Invited' ? 'No upcoming invitations.' : 'No upcoming activities.'} />
             </section>
             <section aria-labelledby="history-title">
               <div className="rs-section-title"><h2 id="history-title">History</h2></div>
               <Cards items={historyItems} member={member} changed={changed} open={id => move('mine', id)}
                 actions={item => <>
+                  {item.meetup_today && meetupAction(item)}
                   {scheduleAction(item)}
                   {item.organizer_id === member.id &&
                     <Button disabled={busy} onClick={() => startForm({ duplicate: item })}>Duplicate Activity</Button>}
