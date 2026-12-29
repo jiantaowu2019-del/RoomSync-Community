@@ -38,7 +38,11 @@ export type Change = { field: 'starts' | 'place'; before: string; after: string 
   | { field: 'map_url' | 'region'; before: string | null; after: string | null }
 export type Update = {
   id: number; activity_id: string; title: string; changes: Change[]; read_at: string | null
-} & ({ kind: 'schedule'; question_id: null } | { kind: 'reply'; question_id: number; reply_withdrawn: boolean })
+} & (
+  { kind: 'schedule'; question_id: null }
+  | { kind: 'cancellation'; question_id: null }
+  | { kind: 'reply'; question_id: number; reply_withdrawn: boolean }
+)
 export type InboxUpdate = Update | {
   kind: 'local_reply'; id: number; post_id: string; author: string | null; read_at: string | null
   reply_withdrawn: boolean; reply_hidden: boolean

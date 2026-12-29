@@ -185,6 +185,10 @@ def test_schedule_write_rolls_back_if_notice_fails(clients, isolated_database):
     assert host.get(path).json()["place"] == body["place"]
     assert zhou.get(path).json()["registration"] == "joined"
     assert updates(zhou) == []
+    assert server.post(path + "/cancel").status_code == 500
+    activity = host.get(path).json()
+    assert not activity["cancelled"] and activity["revision"] == revision
+    assert updates(zhou) == []
 
 
 def test_read_state_is_independent_for_two_recipients(clients):
@@ -1068,3 +1072,56 @@ def test_hide_and_restore_linked_post_preserves_activity_and_reports_on_withdraw
     assert reviewer.post("/api/moderation/decisions", json={**reply_target, "action": "hide", "reason": "Review."}).status_code == 409
     assert reviewer.post("/api/moderation/decisions", json={**reply_target, "action": "dismiss", "reason": "Already withdrawn."}).status_code == 201
     assert {item["status"] for item in reporter.get("/api/reports").json()["reports"]} == {"reviewed"}
+
+
+def test_private_cancellation_notifies_only_current_registrants_once(clients):
+    organizer, attendee, former_attendee = clients
+    outsider = TestClient(app)
+    assert outsider.post("/api/accounts", json=account_payload("uninvited-member")).status_code == 201
+    for client, username in ((attendee, "zhou"), (former_attendee, "lin"), (outsider, "uninvited-member")):
+        accept_friend(organizer, client, username)
+    _, path, _ = publish(organizer, title="Private cancellation check", visibility="invite_only", invitees=["zhou", "lin"])
+    for client in (attendee, former_attendee):
+        assert client.put(path + "/registration").status_code == 200
+    assert former_attendee.delete(path + "/registration").json()["registration"] == "withdrawn"
+    outside_before = outsider.get("/api/inbox").json()
+    former_before = former_attendee.get("/api/inbox").json()
+    revision = organizer.get(path).json()["revision"]
+    assert attendee.post(path + "/cancel").status_code == 403
+
+    gate = Barrier(2)
+
+    def cancel_once():
+        client = TestClient(app, cookies=organizer.cookies)
+        gate.wait(timeout=5)
+        return client.post(path + "/cancel")
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        attempts = [pool.submit(cancel_once) for _ in range(2)]
+        for attempt in attempts:
+            response = attempt.result(timeout=10)
+            assert response.status_code == 200
+            assert response.json()["cancelled"] and response.json()["revision"] == revision + 1
+
+    inbox = attendee.get("/api/inbox").json()
+    assert inbox["counts"] == {"todo": 0, "unread": 1}
+    [notice] = inbox["updates"]
+    assert notice["kind"] == "cancellation" and notice["activity_id"] == path.rsplit("/", 1)[-1]
+    assert notice["title"] == "Private cancellation check" and notice["read_at"] is None
+    assert [item["id"] for item in updates(attendee)] == [notice["id"]]
+    read = f"/api/updates/{notice['id']}/read"
+    assert former_attendee.get("/api/inbox").json() == former_before
+    assert outsider.get("/api/inbox").json() == outside_before
+    assert former_attendee.put(read).status_code == outsider.put(read).status_code == 404
+    assert outsider.get(path).status_code == outsider.put(path + "/registration").status_code == 404
+    assert former_attendee.get(path).json()["registration"] == "withdrawn"
+    activity = attendee.get(path).json()
+    assert activity["cancelled"] and activity["registration"] == "joined"
+
+    read_at = attendee.put(read).json()["read_at"]
+    assert organizer.post(path + "/cancel").status_code == 200
+    after_retry = attendee.get("/api/inbox").json()
+    assert after_retry["counts"]["unread"] == 0
+    [read_notice] = after_retry["updates"]
+    assert datetime.fromisoformat(read_notice["read_at"]) == datetime.fromisoformat(read_at)
+    assert {**read_notice, "read_at": None} == notice

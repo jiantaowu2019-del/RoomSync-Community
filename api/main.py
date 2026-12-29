@@ -580,10 +580,31 @@ def cancel(activity_id: str, db: Database, member: Member):
     activity = lock_activity(db, activity_id, member["id"], organizer=True)
     if not activity["cancelled_at"]:
         require_upcoming(activity)
-        db.execute("""
+        cancelled = db.execute("""
             UPDATE activities SET cancelled_at = clock_timestamp(), revision = revision + 1 WHERE id = %s
-        """, (activity_id,))
+            RETURNING revision
+        """, (activity_id,)).fetchone()
+        recipients = active_registrations(db, activity_id)
+        if recipients:
+            record_activity_update(db, activity_id, cancelled["revision"], activity["title"], [], recipients,
+                                   is_cancellation=True)
     return activity_view(db, member["id"], activity_id)
+
+
+def active_registrations(db, activity_id):
+    return db.execute("""
+        SELECT member_id FROM registrations WHERE activity_id = %s AND cancelled_at IS NULL ORDER BY id
+    """, (activity_id,)).fetchall()
+
+
+def record_activity_update(db, activity_id, revision, title, changes, recipients, *, is_cancellation=False):
+    update = db.execute("""
+        INSERT INTO activity_updates (activity_id, revision, title, changes, is_cancellation)
+        VALUES (%s, %s, %s, %s, %s) RETURNING id
+    """, (activity_id, revision, title, Jsonb(changes), is_cancellation)).fetchone()
+    with db.cursor() as cursor:
+        cursor.executemany("INSERT INTO update_recipients (update_id, member_id) VALUES (%s, %s)",
+                           [(update["id"], row["member_id"]) for row in recipients])
 
 
 @app.patch("/api/activities/{activity_id}")
@@ -593,9 +614,7 @@ def edit(activity_id: str, body: Edit, db: Database, member: Member):
     if body.revision != activity["revision"]:
         fail(409, "The activity or its registrations have changed. Reload the activity and review your changes.")
     future(body.starts)
-    active = db.execute("""
-        SELECT member_id FROM registrations WHERE activity_id = %s AND cancelled_at IS NULL ORDER BY id
-    """, (activity_id,)).fetchall()
+    active = active_registrations(db, activity_id)
     if active and any(getattr(body, key) != activity[key] for key in ("title", "kind", "capacity")):
         fail(409, "People have registered. The title, category and capacity are locked.")
 
@@ -621,13 +640,7 @@ def edit(activity_id: str, body: Edit, db: Database, member: Member):
                               note = %s, county_id = %s, revision = revision + 1 WHERE id = %s
     """, (body.title, body.kind, body.starts, body.place, map_url, body.capacity, body.note, county_id, activity_id))
     if changes and active:
-        update = db.execute("""
-            INSERT INTO activity_updates (activity_id, revision, title, changes)
-            VALUES (%s, %s, %s, %s) RETURNING id
-        """, (activity_id, body.revision + 1, body.title, Jsonb(changes))).fetchone()
-        with db.cursor() as cursor:
-            cursor.executemany("INSERT INTO update_recipients (update_id, member_id) VALUES (%s, %s)",
-                               [(update["id"], row["member_id"]) for row in active])
+        record_activity_update(db, activity_id, body.revision + 1, body.title, changes, active)
     return {"activity": activity_view(db, member["id"], activity_id), "notified": len(active) if changes else 0}
 
 
@@ -796,7 +809,8 @@ ACTIVITY_UPDATES = f"""
         SELECT u.id, u.activity_id, u.title, u.changes, r.read_at, reply.question_id,
                u.created_at,
                reply.withdrawn_at IS NOT NULL AS reply_withdrawn,
-               CASE WHEN u.reply_id IS NULL THEN 'schedule' ELSE 'reply' END AS kind
+               CASE WHEN u.is_cancellation THEN 'cancellation'
+                    WHEN u.reply_id IS NULL THEN 'schedule' ELSE 'reply' END AS kind
         FROM activity_updates u JOIN update_recipients r ON r.update_id = u.id
         JOIN activities a ON a.id = u.activity_id
         {ACTIVITY_VIEWER}

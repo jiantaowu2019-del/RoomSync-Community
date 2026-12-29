@@ -373,6 +373,10 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
         })
       }
       if (update.kind === 'reply') move('updates', update.activity_id, update.question_id)
+      else if (update.kind === 'cancellation') {
+        setActivity(null)
+        move('updates', update.activity_id)
+      }
       else if (update.kind === 'local_reply') move('posts', update.post_id, undefined, tab,
         { reply: 'reply-' + update.id, fromInbox: true })
       else {
@@ -525,7 +529,7 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
           </div>
           {confirmation && <section className="rs-panel rs-dialog" aria-label="Confirm cancellation">
             <h2>{confirmation === 'event' ? 'Cancel this activity?' : 'Cancel your registration?'}</h2>
-            <p>{confirmation === 'event' ? 'The activity will leave Discover. Participants can still find it in My Activities.' : 'Your spot will become available to other members.'}</p>
+            <p>{confirmation === 'event' ? 'Registered participants will get an Inbox update. They can still find the activity in My Activities.' : 'Your spot will become available to other members.'}</p>
             <div className="rs-actions">
               <Button style="rs-danger" disabled={busy} onClick={() => void (confirmation === 'event'
                 ? cancel(active) : registration(active, 'DELETE'))}>Confirm cancellation</Button>
