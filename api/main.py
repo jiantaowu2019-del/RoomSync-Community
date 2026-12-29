@@ -290,6 +290,29 @@ def get_local_post(post_id: str, db: Database, member: Member):
     return post_view(db, member["id"], post_id)
 
 
+@app.put("/api/local-posts/{post_id}/subscription")
+def subscribe_to_post(post_id: str, db: Database, member: Member):
+    post = lock_post(db, post_id)
+    if post["withdrawn_at"] or post["moderation_hidden"]:
+        fail(404, "Local post not found.")
+    if post["activity_id"]:
+        fail(409, "This post already has a published activity. Refresh the post to open it.")
+    if post["author_id"] == member["id"]:
+        fail(403, "You publish the activity for this post.")
+    db.execute("""
+        INSERT INTO local_post_subscriptions (post_id, member_id) VALUES (%s, %s) ON CONFLICT DO NOTHING
+    """, (post_id, member["id"]))
+    return post_view(db, member["id"], post_id)
+
+
+@app.delete("/api/local-posts/{post_id}/subscription")
+def unsubscribe_from_post(post_id: str, db: Database, member: Member):
+    lock_post(db, post_id)
+    db.execute("DELETE FROM local_post_subscriptions WHERE post_id = %s AND member_id = %s",
+               (post_id, member["id"]))
+    return post_view(db, member["id"], post_id)
+
+
 @app.post("/api/local-posts/{post_id}/replies", status_code=201)
 def reply_to_local_post(post_id: str, body: Content, db: Database, member: Member,
                         idempotency_key: Annotated[UUID | None, Header()] = None):
@@ -383,11 +406,13 @@ ACTIVITIES = f"""
            a.starts <= statement_timestamp() AS started, m.name AS organizer,
            seat_count.active_count, mine.registration, mine.last_cancelled_at,
            a.county_id, c.state_id, c.name || ', ' || s.name AS region_name, a.visibility,
+           o.status AS outcome, o.summary AS outcome_summary,
            CASE WHEN ai.declined_at IS NOT NULL THEN 'declined'
                 WHEN ai.member_id IS NOT NULL THEN 'invited' END AS invitation
     FROM activities a JOIN members m ON m.id = a.organizer_id
     LEFT JOIN counties c ON c.id = a.county_id
     LEFT JOIN states s ON s.id = c.state_id
+    LEFT JOIN activity_outcomes o ON o.activity_id = a.id
     {ACTIVITY_VIEWER}
     CROSS JOIN LATERAL (
         SELECT count(*)::int AS active_count FROM registrations r
@@ -489,6 +514,11 @@ def publish(body: Publication, db: Database, member: Member):
             if source:
                 db.execute("UPDATE local_posts SET activity_id = %s WHERE id = %s",
                            (existing["id"], source["id"]))
+                recipients = db.execute("""
+                    DELETE FROM local_post_subscriptions WHERE post_id = %s RETURNING member_id
+                """, (source["id"],)).fetchall()
+                if recipients:
+                    record_activity_update(db, existing["id"], 1, body.title, [], recipients, kind="publication")
             existing["source_post_id"] = body.source_post_id
     if existing["organizer_id"] != member["id"] or existing["source_post_id"] != body.source_post_id:
         fail(409, "This publication key has already been used. Preview the activity again.")
@@ -518,6 +548,33 @@ def require_upcoming(activity):
 
 def bump(db, activity_id):
     db.execute("UPDATE activities SET revision = revision + 1 WHERE id = %s", (activity_id,))
+
+
+class OutcomeDraft(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    status: Literal["held", "not_held"]
+    summary: str = Field(default="", max_length=500)
+    revision: int = Field(ge=1, strict=True)
+
+
+@app.put("/api/activities/{activity_id}/outcome")
+def save_outcome(activity_id: str, body: OutcomeDraft, db: Database, member: Member):
+    activity = lock_activity(db, activity_id, member["id"], organizer=True)
+    if activity["cancelled_at"] or activity["starts"] > datetime.now(timezone.utc):
+        fail(409, "Record an outcome after the scheduled start of an uncancelled activity.")
+    if "\x00" in body.summary:
+        fail(422, "Enter a valid summary.")
+    previous = db.execute("SELECT status, summary FROM activity_outcomes WHERE activity_id = %s",
+                          (activity_id,)).fetchone()
+    if previous != {"status": body.status, "summary": body.summary}:
+        if activity["revision"] != body.revision:
+            fail(409, "The activity has changed. Reload it before saving the outcome.")
+        db.execute("""
+            INSERT INTO activity_outcomes (activity_id, status, summary) VALUES (%s, %s, %s)
+            ON CONFLICT (activity_id) DO UPDATE SET status = excluded.status, summary = excluded.summary
+        """, (activity_id, body.status, body.summary))
+        bump(db, activity_id)
+    return activity_view(db, member["id"], activity_id)
 
 
 @app.put("/api/activities/{activity_id}/registration")
@@ -587,7 +644,7 @@ def cancel(activity_id: str, db: Database, member: Member):
         recipients = active_registrations(db, activity_id)
         if recipients:
             record_activity_update(db, activity_id, cancelled["revision"], activity["title"], [], recipients,
-                                   is_cancellation=True)
+                                   kind="cancellation")
     return activity_view(db, member["id"], activity_id)
 
 
@@ -597,11 +654,11 @@ def active_registrations(db, activity_id):
     """, (activity_id,)).fetchall()
 
 
-def record_activity_update(db, activity_id, revision, title, changes, recipients, *, is_cancellation=False):
+def record_activity_update(db, activity_id, revision, title, changes, recipients, *, kind="schedule"):
     update = db.execute("""
-        INSERT INTO activity_updates (activity_id, revision, title, changes, is_cancellation)
-        VALUES (%s, %s, %s, %s, %s) RETURNING id
-    """, (activity_id, revision, title, Jsonb(changes), is_cancellation)).fetchone()
+        INSERT INTO activity_updates (activity_id, revision, title, changes, is_cancellation, is_publication)
+        VALUES (%s, %s, %s, %s, %s, %s) RETURNING id
+    """, (activity_id, revision, title, Jsonb(changes), kind == "cancellation", kind == "publication")).fetchone()
     with db.cursor() as cursor:
         cursor.executemany("INSERT INTO update_recipients (update_id, member_id) VALUES (%s, %s)",
                            [(update["id"], row["member_id"]) for row in recipients])
@@ -810,6 +867,7 @@ ACTIVITY_UPDATES = f"""
                u.created_at,
                reply.withdrawn_at IS NOT NULL AS reply_withdrawn,
                CASE WHEN u.is_cancellation THEN 'cancellation'
+                    WHEN u.is_publication THEN 'publication'
                     WHEN u.reply_id IS NULL THEN 'schedule' ELSE 'reply' END AS kind
         FROM activity_updates u JOIN update_recipients r ON r.update_id = u.id
         JOIN activities a ON a.id = u.activity_id

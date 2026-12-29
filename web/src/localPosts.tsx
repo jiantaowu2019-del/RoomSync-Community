@@ -122,7 +122,7 @@ export function LocalPostDetail({ id, back, createActivity, viewActivity, replyT
     }
   }, [ready, replyTarget, hasReply])
 
-  async function write(suffix: string, method: 'POST' | 'DELETE', success: string, body?: string, key?: string) {
+  async function write(suffix: string, method: 'POST' | 'PUT' | 'DELETE', success: string, body?: string, key?: string) {
     if (pending.current) return false
     pending.current = true
     setBusy(true)
@@ -163,6 +163,9 @@ export function LocalPostDetail({ id, back, createActivity, viewActivity, replyT
           {post.activity_id ? <Button style="rs-primary" onClick={() => viewActivity(post.activity_id!)}>View Activity</Button>
             : post.is_author && post.body !== null && <Button style="rs-primary" disabled={busy}
               onClick={() => createActivity(post)}>Create Activity</Button>}
+          {post.subscribed ? <Button disabled={busy} onClick={() => void write('/subscription', 'DELETE', 'Notifications turned off.')}>Stop notifications</Button>
+            : !post.is_author && !post.activity_id && post.body !== null &&
+              <Button disabled={busy} onClick={() => void write('/subscription', 'PUT', 'You’ll get an Inbox update when an activity is published.')}>Notify me when an activity is published</Button>}
           {canWithdraw(post) && <Button style="rs-danger" disabled={busy}
             onClick={() => void write('', 'DELETE', 'Post withdrawn.')}>Withdraw post</Button>}
         </div>

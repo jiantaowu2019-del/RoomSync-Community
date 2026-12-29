@@ -7,6 +7,7 @@ export const inboxKey = (item: InboxTask | InboxUpdate) => `${item.kind}-${item.
 function updateLabel(update: InboxUpdate) {
   if (update.kind === 'schedule') return update.changes.map(change => labels[change.field]).join(' and ') + ' changed'
   if (update.kind === 'cancellation') return 'Activity cancelled by organizer'
+  if (update.kind === 'publication') return 'Activity published from a post you follow'
   if (update.reply_withdrawn) return 'Reply withdrawn'
   if (update.kind === 'local_reply' && update.reply_hidden) return 'Reply unavailable'
   return update.kind === 'reply' ? 'Reply to your question' : 'Reply to your local post'

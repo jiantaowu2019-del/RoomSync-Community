@@ -4,7 +4,8 @@ from fastapi import HTTPException
 POSTS = """
     SELECT p.id, CASE WHEN NOT p.moderation_hidden THEN p.body END AS body,
            p.created_at, p.withdrawn_at IS NOT NULL AS withdrawn, p.moderation_hidden AS hidden,
-           p.author_id = v.id AS is_author, m.name AS author, p.county_id, c.state_id,
+           p.author_id = v.id AS is_author, ssub.member_id IS NOT NULL AS subscribed,
+           m.name AS author, p.county_id, c.state_id,
            c.name || ', ' || s.name AS region_name, a.id AS activity_id,
            CASE WHEN p.author_id = v.id AND p.withdrawn_at IS NULL
                 AND statement_timestamp() < p.created_at + interval '120 seconds'
@@ -12,6 +13,7 @@ POSTS = """
            (SELECT count(*)::int FROM local_post_replies r WHERE r.post_id = p.id) AS reply_count
     FROM local_posts p
     CROSS JOIN (SELECT %s::text AS id) v
+    LEFT JOIN local_post_subscriptions ssub ON ssub.post_id = p.id AND ssub.member_id = v.id
     JOIN members m ON p.author_id = m.id
     JOIN counties c ON p.county_id = c.id
     JOIN states s ON s.id = c.state_id

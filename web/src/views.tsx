@@ -1,5 +1,5 @@
 import { useState, type FormEvent, type ReactNode } from 'react'
-import { isApprovedMapUrl, kindLabels, kinds, type Activity, type Change, type Draft, type Member, type RegionState,
+import { isApprovedMapUrl, kindLabels, kinds, outcomeLabels, type Activity, type Change, type Draft, type Member, type RegionState,
   type Visibility } from './api'
 import { RegionPicker } from './regions'
 
@@ -27,6 +27,7 @@ export function Chip({ item, member }: { item: Activity; member: Member }) {
   let label = `${spots(item)} spots left`
   let tone = 'open'
   if (item.cancelled) [label, tone] = ['Activity cancelled', 'cancelled']
+  else if (item.outcome) [label, tone] = [outcomeLabels[item.outcome], item.outcome === 'held' ? 'joined' : 'closed']
   else if (isClosed(item)) [label, tone] = ['Registration closed', 'closed']
   else if (item.registration === 'joined') [label, tone] = ['Registered', 'joined']
   else if (item.invitation === 'declined') [label, tone] = ['Invitation declined', 'cancelled']

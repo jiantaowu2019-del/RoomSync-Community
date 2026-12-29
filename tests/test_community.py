@@ -1125,3 +1125,70 @@ def test_private_cancellation_notifies_only_current_registrants_once(clients):
     [read_notice] = after_retry["updates"]
     assert datetime.fromisoformat(read_notice["read_at"]) == datetime.fromisoformat(read_at)
     assert {**read_notice, "read_at": None} == notice
+
+
+def test_post_publication_notifies_only_explicit_subscribers_and_retries_once(clients, isolated_database):
+    organizer, follower, unsubscribed = clients
+    post = organizer.post("/api/local-posts", json={"body": "Weekend badminton?", "county_id": "us-ny-queens"}).json()
+    post_path = "/api/local-posts/" + post["id"]
+    subscription = post_path + "/subscription"
+    assert unsubscribed.post(post_path + "/replies", json={"body": "I may be free."}).status_code == 201
+    assert not unsubscribed.get(post_path).json()["subscribed"]
+    assert organizer.put(subscription).status_code == 403
+    assert follower.put(subscription).json()["subscribed"]
+    assert follower.put(subscription).json()["subscribed"]
+    assert unsubscribed.put(subscription).json()["subscribed"]
+    assert not unsubscribed.delete(subscription).json()["subscribed"]
+    publication = {**draft(), "key": str(uuid4()), "source_post_id": post["id"]}
+
+    with psycopg.connect(isolated_database) as db:
+        db.execute("ALTER TABLE update_recipients ADD CHECK (member_id <> 'zhou')")
+    failing = TestClient(app, raise_server_exceptions=False, cookies=organizer.cookies)
+    assert failing.post("/api/activities", json=publication).status_code == 500
+    assert follower.get(post_path).json()["activity_id"] is None
+    assert follower.get(post_path).json()["subscribed"]
+    assert updates(follower) == []
+    with psycopg.connect(isolated_database) as db:
+        db.execute("ALTER TABLE update_recipients DROP CONSTRAINT update_recipients_member_id_check")
+
+    created = organizer.post("/api/activities", json=publication)
+    assert created.status_code == 201
+    activity_id = created.json()["id"]
+    assert organizer.post("/api/activities", json=publication).json()["id"] == activity_id
+    assert follower.put(subscription).status_code == 409
+    assert not follower.get(post_path).json()["subscribed"]
+    assert updates(unsubscribed) == []
+    [notice] = follower.get("/api/inbox").json()["updates"]
+    assert notice["kind"] == "publication" and notice["activity_id"] == activity_id
+    path = "/api/activities/" + activity_id
+    assert follower.get(path).json()["registration"] is None
+    assert unsubscribed.put(f"/api/updates/{notice['id']}/read").status_code == 404
+    assert follower.put(f"/api/updates/{notice['id']}/read").status_code == 200
+    assert follower.put(path + "/registration").json()["registration"] == "joined"
+
+
+def test_outcome_requires_an_eligible_organizer_and_preserves_private_access(clients, isolated_database):
+    organizer, invited, outsider = clients
+    accept_friend(organizer, invited, "zhou")
+    _, path, _ = publish(organizer, visibility="invite_only", invitees=["zhou"])
+    joined = invited.put(path + "/registration").json()
+    outcome = {"status": "held", "summary": "Great turnout. 下次见！", "revision": joined["revision"]}
+    assert organizer.put(path + "/outcome", json=outcome).status_code == 409
+    assert invited.put(path + "/outcome", json=outcome).status_code == 403
+    assert outsider.put(path + "/outcome", json=outcome).status_code == 404
+    with psycopg.connect(isolated_database) as db:
+        db.execute("UPDATE activities SET starts = now() - interval '1 hour' WHERE id = %s", (joined["id"],))
+    assert invited.get(path).json()["outcome"] is None
+    saved = organizer.put(path + "/outcome", json=outcome).json()
+    assert saved["outcome"] == "held" and saved["outcome_summary"] == outcome["summary"]
+    assert saved["revision"] == outcome["revision"] + 1
+    assert organizer.put(path + "/outcome", json=outcome).json()["revision"] == saved["revision"]
+    assert invited.get(path).json()["registration"] == "joined"
+    assert invited.get("/api/activities?view=joined").json()[0]["outcome"] == "held"
+    assert outsider.get(path).status_code == 404 and outsider.get("/api/inbox").json()["updates"] == []
+    correction = {"status": "not_held", "summary": "The venue closed unexpectedly.", "revision": saved["revision"]}
+    assert organizer.put(path + "/outcome", json=correction).json()["outcome"] == "not_held"
+    assert organizer.put(path + "/outcome", json={**outcome, "summary": "Another summary."}).status_code == 409
+    _, cancelled, _ = publish(organizer)
+    assert organizer.post(cancelled + "/cancel").status_code == 200
+    assert organizer.put(cancelled + "/outcome", json=outcome).status_code == 409

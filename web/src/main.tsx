@@ -11,6 +11,7 @@ import { RegionPicker, regionName } from './regions'
 import { AudiencePicker, FriendsPage } from './friends'
 import { LocalPostDetail, LocalPosts } from './localPosts'
 import { MyReports, ReviewQueue } from './reports'
+import { OutcomePanel } from './outcome'
 import { AccountInvite, AuthEntry, SignedInInvitation, finishRegistration, readAccountInvitation } from './accounts'
 import { ActivityForm, ActivityHeader, blankDraft, Button, Cards, Changes, Chip, Description, Facts, Filter,
   Heading, Hero, isClosed, spots, time, toLocalInput, type FormDraft } from './views'
@@ -373,7 +374,7 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
         })
       }
       if (update.kind === 'reply') move('updates', update.activity_id, update.question_id)
-      else if (update.kind === 'cancellation') {
+      else if (update.kind === 'cancellation' || update.kind === 'publication') {
         setActivity(null)
         move('updates', update.activity_id)
       }
@@ -505,7 +506,7 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
             <section className="rs-panel rs-join" aria-label="Activity actions">
               <div><Chip item={active} member={member} /></div>
               {active.cancelled ? <p>{host ? 'You cancelled this activity.' : 'The organizer cancelled this activity.'}</p>
-                : isClosed(active) ? <p>The activity has started. Registration is closed.</p>
+                : isClosed(active) ? (!active.outcome && <p>The activity has started. Registration is closed.</p>)
                 : host ? <>
                   <Button disabled={busy} onClick={() => startForm({ edit: active })}>Edit activity</Button>
                   <Button style="rs-danger" disabled={busy} onClick={() => setConfirmation('event')}>Cancel activity</Button>
@@ -517,7 +518,7 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
                   : <Button disabled>Full</Button>}
               {active.invitation === 'invited' && !joined && !isClosed(active) &&
                 <Button disabled={busy} onClick={() => void declineInvitation(active)}>Decline invitation</Button>}
-              {host && <Button disabled={busy} onClick={() => startForm({ duplicate: active })}>Duplicate Activity</Button>}
+              {host && !active.outcome && <Button disabled={busy} onClick={() => startForm({ duplicate: active })}>Duplicate Activity</Button>}
               {latest && <Button disabled={busy} onClick={() => void showUpdate(latest, true)}>View schedule changes</Button>}
               {joined && !active.cancelled && <>
                 <a className="rs-button" href={`/api/activities/${active.id}/calendar.ics`} download>Add to calendar</a>
@@ -537,6 +538,9 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
             </div>
           </section>}
           <Description note={active.note} />
+          {!active.cancelled && isClosed(active) && <OutcomePanel key={'outcome-' + active.id} activity={active}
+            canEdit={!!host} disabled={busy} onSaved={updated => setActivity(current => current?.id === updated.id ? updated : current)}
+            planNext={() => startForm({ duplicate: active })} />}
           {active.visibility === 'public' && <AccountInvite key={`account-invite-${active.id}`} activityId={active.id} />}
           <CoordinationPanels key={active.id} activity={active} host={host} questionId={route.question} />
           {host && <section className="rs-panel rs-description">
