@@ -30,6 +30,10 @@ export type Activity = Draft & {
   meetup_today: boolean
   active_count: number
   registration: 'joined' | 'withdrawn' | null
+  registration_id: number | null
+  schedule_revision: number
+  waitlist_id: number | null
+  waitlist_state: 'queued' | 'confirm' | 'closed' | null
   last_cancelled_at: string | null
   state_id: string | null
   region_name: string | null
@@ -47,6 +51,7 @@ export type Update = {
   { kind: 'schedule'; question_id: null }
   | { kind: 'cancellation'; question_id: null }
   | { kind: 'publication'; question_id: null }
+  | { kind: 'waitlist_promotion'; question_id: null }
   | { kind: 'reply'; question_id: number; reply_withdrawn: boolean }
 )
 export type InboxUpdate = Update | {
@@ -54,7 +59,7 @@ export type InboxUpdate = Update | {
   reply_withdrawn: boolean; reply_hidden: boolean
 }
 export type InboxTask = {
-  kind: 'friend_request' | 'activity_invitation'; id: string; title: string; sender_id: string
+  kind: 'friend_request' | 'activity_invitation' | 'waitlist_confirmation'; id: string; title: string; sender_id: string
 }
 export type Inbox = { todo: InboxTask[]; updates: InboxUpdate[]; counts: { todo: number; unread: number } }
 export type DiscussionText = {
@@ -70,7 +75,7 @@ export type LocalPost = DiscussionText & CountyPreference & {
 export type LocalThread = LocalPost & { replies: LocalReply[] }
 export type Question = Post & { replies: Post[] }
 export type Coordination = { pinned_note: string | null; questions: Question[] }
-export type Review = { changes: Change[]; count: number }
+export type Review = { changes: Change[]; count: number; waitlisted?: number }
 export type EditResult = { review: Review } | { activity: Activity; notified: number }
 export type LedgerReference = { configured: boolean; link: { group_id: number; url: string | null } | null }
 

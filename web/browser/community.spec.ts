@@ -49,7 +49,7 @@ test('two members publish, join, reschedule, read and cancel against the local A
   await hostButton('Board games').click()
   await host.getByRole('button', { name: /Saturday Board Games/ }).click()
   await expect(host.getByRole('heading', { name: 'Saturday Board Games' })).toBeVisible()
-  await expect(hostButton('Full')).toBeDisabled()
+  await expect(hostButton('Join waitlist')).toBeEnabled()
   await expect(hostButton('Join')).toHaveCount(0)
   await capture(host, '02-full-activity', false)
   await host.setViewportSize(viewport)

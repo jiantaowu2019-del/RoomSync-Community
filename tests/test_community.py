@@ -490,8 +490,9 @@ def test_upgrade_preserves_legacy_activities_registrations_and_updates(isolated_
         initialize(db)
         initialize(db)
         assert db.execute("SELECT * FROM activities").fetchone() == (
-            *existing_activity[:3], "sports", *existing_activity[4:], None, None, "public",
+            *existing_activity[:3], "sports", *existing_activity[4:], None, None, "public", 1,
         )
+        assert db.execute("SELECT count(*) FROM activity_waitlist").fetchone() == (0,)
         assert db.execute("SELECT * FROM registrations").fetchone() == existing_signup
         assert db.execute("SELECT id, revision, changes, reply_id FROM activity_updates ORDER BY id").fetchall() == existing_updates
         assert db.execute("SELECT * FROM update_recipients ORDER BY member_id").fetchall() == existing_receipts

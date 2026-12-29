@@ -12,6 +12,7 @@ import { AudiencePicker, FriendsPage } from './friends'
 import { LocalPostDetail, LocalPosts } from './localPosts'
 import { MyReports, ReviewQueue } from './reports'
 import { OutcomePanel } from './outcome'
+import { WaitlistActions } from './waitlist'
 import { MeetupCard } from './meetup'
 import { AccountInvite, AuthEntry, SignedInInvitation, finishRegistration, readAccountInvitation } from './accounts'
 import { ActivityForm, ActivityHeader, blankDraft, Button, Cards, Changes, Chip, Description, Facts, Filter,
@@ -27,9 +28,9 @@ const nav = [
   { key: 'reports', label: 'Reports', Icon: Flag },
 ] as const
 type Section = typeof nav[number]['key'] | 'posts'
-const tabs = ['Joined', 'Organized', 'Invited'] as const
+const tabs = ['Joined', 'Waitlisted', 'Organized', 'Invited'] as const
 type MyTab = typeof tabs[number]
-const activityViews = { Joined: 'joined', Organized: 'hosted', Invited: 'invited' }
+const activityViews = { Joined: 'joined', Waitlisted: 'waitlisted', Organized: 'hosted', Invited: 'invited' }
 const categories = ['All', ...kinds] as const
 const readRoute = () => {
   const [path, query] = window.location.hash.replace(/^#\/?/, '').split('?', 2)
@@ -325,12 +326,18 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
     })
   }
 
-  function registration(item: Activity, method: 'PUT' | 'DELETE') {
+  function registration(item: Activity, method: 'PUT' | 'DELETE', waitlistKey?: string) {
     return action(async () => {
       try {
-        setActivity(await request<Activity>('activities/' + item.id + '/registration', method))
+        const target = 'activities/' + item.id + '/registration'
+          + (method === 'DELETE' && item.registration_id ? '?registration_id=' + item.registration_id : '')
+        const updated = await request<Activity>(target, method, waitlistKey ? {
+          request_key: waitlistKey, auto_enroll: true, schedule_revision: item.schedule_revision,
+        } : undefined)
+        setActivity(updated)
         setRefresh(value => value + 1)
-        setNotice(method === 'PUT' ? 'Registration confirmed.' : 'Registration cancelled. Your spot is available again.')
+        setNotice(method === 'DELETE' ? 'Registration cancelled. Your spot is available again.'
+          : updated.waitlist_id ? 'You joined the waitlist.' : 'Registration confirmed.')
         setConfirmation(undefined)
         focusPage()
       } catch (err) {
@@ -338,6 +345,26 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
           setActivity(await request<Activity>('activities/' + item.id))
           setConfirmation(undefined)
         }
+        throw err
+      }
+    })
+  }
+
+  function changeWaitlist(item: Activity, confirm: boolean) {
+    return action(async () => {
+      const activityPath = 'activities/' + item.id
+      const path = activityPath + '/waitlist/' + item.waitlist_id
+      try {
+        const updated = confirm
+          ? await request<Activity>(path + '/confirmation', 'PUT', { schedule_revision: item.schedule_revision })
+          : await request<Activity>(path, 'DELETE')
+        setActivity(updated)
+        setRefresh(value => value + 1)
+        setNotice(updated.registration === 'joined' ? 'You are registered for this activity.'
+          : updated.waitlist_id ? 'Waitlist status updated.' : 'You left the waitlist.')
+        focusPage()
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 409) setActivity(await request<Activity>(activityPath))
         throw err
       }
     })
@@ -379,7 +406,7 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
         })
       }
       if (update.kind === 'reply') move('updates', update.activity_id, update.question_id)
-      else if (update.kind === 'cancellation' || update.kind === 'publication') {
+      else if (update.kind === 'cancellation' || update.kind === 'publication' || update.kind === 'waitlist_promotion') {
         setActivity(null)
         move('updates', update.activity_id)
       }
@@ -394,8 +421,8 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
 
   function showInboxTask(item: InboxTask) {
     lastInboxItem.current = inboxKey(item)
-    if (item.kind === 'activity_invitation') move('updates', item.id)
-    else move('friends', '', undefined, tab, { fromInbox: true, friendTarget: 'friend-request-' + item.id })
+    if (item.kind === 'friend_request') move('friends', '', undefined, tab, { fromInbox: true, friendTarget: 'friend-request-' + item.id })
+    else move('updates', item.id)
   }
 
   const isActivityRoute = route.page !== 'posts' && route.page !== 'reports'
@@ -409,7 +436,8 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
   }
   const changed = new Set(unreadSchedules.keys())
   const items = list?.key === listKey ? list.items : undefined
-  const isUpcoming = (item: Activity) => !isClosed(item) && item.registration !== 'withdrawn' && item.invitation !== 'declined'
+  const isUpcoming = (item: Activity) => !isClosed(item)
+    && (item.registration !== 'withdrawn' || !!item.waitlist_id) && item.invitation !== 'declined'
   const upcoming = items?.filter(isUpcoming)
   const historyItems = items?.filter(item => !isUpcoming(item)).reverse()
   const spotlight = route.page === 'discover' && category === 'All' && !stateId && items?.[0]?.id === 'badminton' ? items[0] : undefined
@@ -497,10 +525,11 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
           <Heading title="Confirm activity changes">{editTarget.title}</Heading>
           <section className="rs-panel rs-change-preview" aria-label="Previous and new schedule">
             <Changes changes={review.changes} />
-            <p>{review.count} registered members will be notified. Their registrations remain active.</p>
+            {review.count > 0 && <p>{review.count} registered members will be notified. Their registrations remain active.</p>}
+            {!!review.waitlisted && <p>{review.waitlisted} waitlisted members will need to confirm the new schedule. Their queue positions are kept.</p>}
             <div className="rs-actions">
               <Button style="rs-primary" disabled={busy} onClick={() => void applyEdit(editTarget, draft, true)}>
-                Save and notify {review.count}
+                {review.waitlisted ? 'Save changes and notify' : 'Save and notify ' + review.count}
               </Button>
               <Button disabled={busy} onClick={revise}>Back to editing</Button>
             </div>
@@ -524,8 +553,14 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
                   <Button disabled={busy} onClick={() => setConfirmation('registration')}>Cancel registration</Button>
                   <Button onClick={showMine}>View my activities</Button>
                 </> : active.invitation === 'declined' ? <p>You declined this invitation.</p>
-                  : spots(active) ? <Button style="rs-primary" disabled={busy} onClick={() => void registration(active, 'PUT')}>Join</Button>
-                  : <Button disabled>Full</Button>}
+                  : active.waitlist_id ? null
+                    : spots(active) ? <Button style="rs-primary" disabled={busy} onClick={() => void registration(active, 'PUT')}>Join</Button>
+                      : active.visibility === 'invite_only' && <Button disabled>Full</Button>}
+              {active.visibility === 'public' && !host && !joined &&
+                (active.waitlist_id || (!isClosed(active) && !spots(active))) &&
+                <WaitlistActions key={active.id + ':' + active.schedule_revision + ':' + active.waitlist_id}
+                  activity={active} busy={busy} join={key => void registration(active, 'PUT', key)}
+                  confirm={() => void changeWaitlist(active, true)} leave={() => void changeWaitlist(active, false)} />}
               {active.invitation === 'invited' && !joined && !isClosed(active) &&
                 <Button disabled={busy} onClick={() => void declineInvitation(active)}>Decline invitation</Button>}
               {host && !active.outcome && <Button disabled={busy} onClick={() => startForm({ duplicate: active })}>Duplicate Activity</Button>}
@@ -603,7 +638,7 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
               <Cards items={upcoming} member={member} changed={changed} open={id => move('mine', id)}
                 nextStep={item => item.invitation === 'invited' && item.registration !== 'joined' ? 'Review invitation' : 'View activity'}
                 actions={item => <>{meetupAction(item)}{scheduleAction(item)}</>}
-                empty={tab === 'Invited' ? 'No upcoming invitations.' : 'No upcoming activities.'} />
+                empty={tab === 'Invited' ? 'No upcoming invitations.' : tab === 'Waitlisted' ? 'No upcoming waitlisted activities.' : 'No upcoming activities.'} />
             </section>
             <section aria-labelledby="history-title">
               <div className="rs-section-title"><h2 id="history-title">History</h2></div>
@@ -614,7 +649,7 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
                   {item.organizer_id === member.id &&
                     <Button disabled={busy} onClick={() => startForm({ duplicate: item })}>Duplicate Activity</Button>}
                 </>}
-                empty={tab === 'Invited' ? 'No past or declined invitations.' : 'No past or cancelled activities.'} />
+                empty={tab === 'Invited' ? 'No past or declined invitations.' : tab === 'Waitlisted' ? 'No closed waitlists.' : 'No past or cancelled activities.'} />
             </section>
           </> : !error && <p role="status">Loading activity…</p>}
         </>}

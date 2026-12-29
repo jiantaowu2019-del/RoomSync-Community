@@ -1,5 +1,7 @@
 import os
 import secrets
+from asyncio import Semaphore
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Annotated, Literal
@@ -7,6 +9,7 @@ from uuid import UUID, uuid4
 
 import psycopg
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
+from fastapi.concurrency import contextmanager_in_threadpool
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -25,8 +28,15 @@ from .meetup import MEETUP_TODAY, MeetupDraft, meetup_access, meetup_view, reset
 from .moderation import DecisionDraft, ReportDraft, decide, file_report, is_reviewer, own_reports, queue, require_reviewer
 from .setup import DEFAULT_DSN
 from .venue_photo import read_venue_photo, venue_jpeg
+from .waitlist import ScheduleConfirmation, WaitlistConsent, promote_eligible
 
-app = FastAPI(title="RoomSync Community")
+@asynccontextmanager
+async def lifespan(app):
+    # Keep contending HTTP requests in the app until a database connection is available.
+    yield {"database_slots": Semaphore(8)}
+
+
+app = FastAPI(title="RoomSync Community", lifespan=lifespan)
 SESSION = "roomsync_community_session"
 ActivityKind = Literal["sports", "board_games", "outdoors", "food", "other"]
 
@@ -105,9 +115,16 @@ def fail(code, detail):
     raise HTTPException(code, detail)
 
 
-def connection():
+@contextmanager
+def database_transaction():
     with psycopg.connect(os.environ.get("ROOMSYNC_DATABASE_URL", DEFAULT_DSN), row_factory=dict_row) as db:
         yield db
+
+
+async def connection(request: Request):
+    async with getattr(request.state, "database_slots", nullcontext()):
+        async with contextmanager_in_threadpool(database_transaction()) as db:
+            yield db
 
 
 Database = Annotated[psycopg.Connection, Depends(connection, scope="function")]
@@ -406,7 +423,12 @@ ACTIVITIES = f"""
     SELECT a.id, a.title, a.kind, a.starts, a.place, a.map_url, a.capacity, a.note, a.organizer_id,
            a.revision, a.cancelled_at IS NOT NULL AS cancelled,
            a.starts <= statement_timestamp() AS started, m.name AS organizer, ({MEETUP_TODAY}) AS meetup_today,
-           seat_count.active_count, mine.registration, mine.last_cancelled_at,
+           seat_count.active_count, mine.registration, mine.registration_id, mine.last_cancelled_at,
+           a.schedule_revision, w.id AS waitlist_id,
+           CASE WHEN w.id IS NULL THEN NULL
+                WHEN a.cancelled_at IS NOT NULL OR a.starts <= statement_timestamp() THEN 'closed'
+                WHEN w.confirmed_schedule_revision <> a.schedule_revision THEN 'confirm'
+                ELSE 'queued' END AS waitlist_state,
            a.county_id, c.state_id, c.name || ', ' || s.name AS region_name, a.visibility,
            o.status AS outcome, o.summary AS outcome_summary,
            CASE WHEN ai.declined_at IS NOT NULL THEN 'declined'
@@ -416,6 +438,7 @@ ACTIVITIES = f"""
     LEFT JOIN states s ON s.id = c.state_id
     LEFT JOIN activity_outcomes o ON o.activity_id = a.id
     {ACTIVITY_VIEWER}
+    LEFT JOIN activity_waitlist w ON w.activity_id = a.id AND w.member_id = v.id AND w.status = 'queued'
     CROSS JOIN LATERAL (
         SELECT count(*)::int AS active_count FROM registrations r
         WHERE r.activity_id = a.id AND r.cancelled_at IS NULL
@@ -423,6 +446,7 @@ ACTIVITIES = f"""
     CROSS JOIN LATERAL (
         SELECT CASE WHEN bool_or(r.cancelled_at IS NULL) THEN 'joined'
                     WHEN count(*) > 0 THEN 'withdrawn' END AS registration,
+               max(r.id) FILTER (WHERE r.cancelled_at IS NULL) AS registration_id,
                max(r.cancelled_at) AS last_cancelled_at
         FROM registrations r WHERE r.activity_id = a.id AND r.member_id = v.id
     ) mine
@@ -443,7 +467,7 @@ def activity_view(db, member_id, activity_id):
 
 @app.get("/api/activities")
 def list_activities(db: Database, member: Member,
-                    view: Literal["discover", "joined", "hosted", "invited"] = "discover",
+                    view: Literal["discover", "joined", "hosted", "invited", "waitlisted"] = "discover",
                     kind: ActivityKind | None = None,
                     state_id: str | None = None, county_id: str | None = None):
     conditions = {
@@ -451,6 +475,7 @@ def list_activities(db: Database, member: Member,
         "joined": "mine.registration IS NOT NULL",
         "hosted": "a.organizer_id = v.id",
         "invited": "ai.member_id IS NOT NULL AND (mine.registration IS NULL OR ai.declined_at IS NOT NULL)",
+        "waitlisted": "w.id IS NOT NULL",
     }
     query = ACTIVITIES + f" WHERE {ACTIVITY_ACCESS} AND " + conditions[view]
     args = [member["id"]]
@@ -549,7 +574,8 @@ def require_upcoming(activity):
 
 
 def bump(db, activity_id):
-    db.execute("UPDATE activities SET revision = revision + 1 WHERE id = %s", (activity_id,))
+    return db.execute("UPDATE activities SET revision = revision + 1 WHERE id = %s RETURNING revision",
+                      (activity_id,)).fetchone()["revision"]
 
 
 class OutcomeDraft(BaseModel):
@@ -580,31 +606,56 @@ def save_outcome(activity_id: str, body: OutcomeDraft, db: Database, member: Mem
 
 
 @app.put("/api/activities/{activity_id}/registration")
-def join(activity_id: str, db: Database, member: Member):
+def join(activity_id: str, db: Database, member: Member, consent: WaitlistConsent | None = None):
     activity = lock_activity(db, activity_id, member["id"])
+    if consent and db.execute("""
+        SELECT 1 FROM waitlist_join_requests WHERE activity_id = %s AND member_id = %s AND request_key = %s
+    """, (activity_id, member["id"], consent.request_key)).fetchone():
+        return activity_view(db, member["id"], activity_id)
     require_upcoming(activity)
     if activity["organizer_id"] == member["id"]:
         fail(403, "Organizers do not register for their own activities.")
+    if consent:
+        if activity["visibility"] != "public":
+            fail(409, "The waitlist is available for public activities.")
+        require_current_schedule(activity, consent.schedule_revision)
     if activity["visibility"] == "invite_only" and db.execute("""
         SELECT 1 FROM activity_invitations
         WHERE activity_id = %s AND member_id = %s AND declined_at IS NOT NULL
     """, (activity_id, member["id"])).fetchone():
         fail(409, "You declined this invitation.")
-    registered = db.execute("""
-        SELECT member_id FROM registrations WHERE activity_id = %s AND cancelled_at IS NULL
-    """, (activity_id,)).fetchall()
-    if any(row["member_id"] == member["id"] for row in registered):
-        return activity_view(db, member["id"], activity_id)
-    if len(registered) >= activity["capacity"]:
-        fail(409, "The last spot was just taken. You can still view the activity details.")
-    db.execute("INSERT INTO registrations (activity_id, member_id) VALUES (%s, %s)", (activity_id, member["id"]))
-    bump(db, activity_id)
+    if activity["visibility"] == "public":
+        promote_waitlist(db, activity)
+    current = activity_view(db, member["id"], activity_id)
+    if current["registration"] != "joined" and current["waitlist_id"] is None:
+        if current["active_count"] < activity["capacity"]:
+            require_upcoming(activity)
+            db.execute("INSERT INTO registrations (activity_id, member_id) VALUES (%s, %s)", (activity_id, member["id"]))
+            bump(db, activity_id)
+        elif consent:
+            require_upcoming(activity)
+            db.execute("""
+                INSERT INTO activity_waitlist (activity_id, member_id, confirmed_schedule_revision)
+                VALUES (%s, %s, %s)
+            """, (activity_id, member["id"], activity["schedule_revision"]))
+        else:
+            return JSONResponse({"detail": "The last spot was just taken. You can still view the activity details."},
+                                status_code=409)
+    elif current["waitlist_id"] is not None and current["waitlist_state"] == "confirm":
+        return JSONResponse({"detail": "Confirm the current schedule to stay eligible for a spot."}, status_code=409)
+    if consent:
+        db.execute("INSERT INTO waitlist_join_requests VALUES (%s, %s, %s)",
+                   (activity_id, member["id"], consent.request_key))
     return activity_view(db, member["id"], activity_id)
 
 
 @app.delete("/api/activities/{activity_id}/registration")
-def withdraw(activity_id: str, db: Database, member: Member):
+def withdraw(activity_id: str, db: Database, member: Member, registration_id: int | None = None):
     activity = lock_activity(db, activity_id, member["id"])
+    if registration_id is not None and not db.execute("""
+        SELECT 1 FROM registrations WHERE id = %s AND activity_id = %s AND member_id = %s AND cancelled_at IS NULL
+    """, (registration_id, activity_id, member["id"])).fetchone():
+        return activity_view(db, member["id"], activity_id)
     require_upcoming(activity)
     changed = db.execute("""
         UPDATE registrations SET cancelled_at = clock_timestamp()
@@ -612,6 +663,42 @@ def withdraw(activity_id: str, db: Database, member: Member):
     """, (activity_id, member["id"]))
     if changed.rowcount:
         bump(db, activity_id)
+        promote_waitlist(db, activity)
+    return activity_view(db, member["id"], activity_id)
+
+
+def require_current_schedule(activity, revision):
+    if activity["schedule_revision"] != revision:
+        fail(409, "The schedule changed. Review the current time and location before confirming.")
+
+
+def waitlist_entry(db, activity_id, member_id, entry_id):
+    entry = db.execute("""
+        SELECT status FROM activity_waitlist WHERE id = %s AND activity_id = %s AND member_id = %s
+    """, (entry_id, activity_id, member_id)).fetchone()
+    if entry is None:
+        fail(404, "Waitlist entry not found.")
+    return entry["status"]
+
+
+@app.put("/api/activities/{activity_id}/waitlist/{entry_id}/confirmation")
+def confirm_waitlist(activity_id: str, entry_id: int, body: ScheduleConfirmation, db: Database, member: Member):
+    activity = lock_activity(db, activity_id, member["id"])
+    status = waitlist_entry(db, activity_id, member["id"], entry_id)
+    require_current_schedule(activity, body.schedule_revision)
+    if status == "queued":
+        require_upcoming(activity)
+        db.execute("UPDATE activity_waitlist SET confirmed_schedule_revision = %s WHERE id = %s",
+                   (body.schedule_revision, entry_id))
+        promote_waitlist(db, activity)
+    return activity_view(db, member["id"], activity_id)
+
+
+@app.delete("/api/activities/{activity_id}/waitlist/{entry_id}")
+def leave_waitlist(activity_id: str, entry_id: int, db: Database, member: Member):
+    lock_activity(db, activity_id, member["id"])
+    if waitlist_entry(db, activity_id, member["id"], entry_id) == "queued":
+        db.execute("UPDATE activity_waitlist SET status = 'left' WHERE id = %s", (entry_id,))
     return activity_view(db, member["id"], activity_id)
 
 
@@ -658,12 +745,24 @@ def active_registrations(db, activity_id):
 
 def record_activity_update(db, activity_id, revision, title, changes, recipients, *, kind="schedule"):
     update = db.execute("""
-        INSERT INTO activity_updates (activity_id, revision, title, changes, is_cancellation, is_publication)
-        VALUES (%s, %s, %s, %s, %s, %s) RETURNING id
-    """, (activity_id, revision, title, Jsonb(changes), kind == "cancellation", kind == "publication")).fetchone()
+        INSERT INTO activity_updates
+            (activity_id, revision, title, changes, is_cancellation, is_publication, is_waitlist_promotion)
+        VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id
+    """, (activity_id, revision, title, Jsonb(changes), kind == "cancellation", kind == "publication",
+          kind == "waitlist_promotion")).fetchone()
     with db.cursor() as cursor:
         cursor.executemany("INSERT INTO update_recipients (update_id, member_id) VALUES (%s, %s)",
                            [(update["id"], row["member_id"]) for row in recipients])
+
+
+def promote_waitlist(db, activity):
+    if activity["visibility"] != "public":
+        return
+    recipients = promote_eligible(db, activity["id"])
+    if recipients:
+        revision = bump(db, activity["id"])
+        record_activity_update(db, activity["id"], revision, activity["title"], [], recipients,
+                               kind="waitlist_promotion")
 
 
 @app.patch("/api/activities/{activity_id}")
@@ -691,17 +790,28 @@ def edit(activity_id: str, body: Edit, db: Database, member: Member):
         new_region = county_region(db, county_id)
         changes.append({"field": "region", "before": old_region["name"] if old_region else None,
                         "after": new_region["name"] if new_region else None})
-    if changes and active and not body.confirm:
-        return {"review": {"changes": changes, "count": len(active)}}
+    schedule_changed = any(change["field"] in ("starts", "place", "region") for change in changes)
+    waiting = db.execute("""
+        SELECT count(*) AS count FROM activity_waitlist WHERE activity_id = %s AND status = 'queued'
+    """, (activity_id,)).fetchone()["count"] if schedule_changed else 0
+    if changes and (active or waiting) and not body.confirm:
+        review = {"changes": changes, "count": len(active)}
+        if waiting:
+            review["waitlisted"] = waiting
+        return {"review": review}
 
     db.execute("""
         UPDATE activities SET title = %s, kind = %s, starts = %s, place = %s, map_url = %s, capacity = %s,
-                              note = %s, county_id = %s, revision = revision + 1 WHERE id = %s
-    """, (body.title, body.kind, body.starts, body.place, map_url, body.capacity, body.note, county_id, activity_id))
-    if any(change["field"] in ("starts", "place", "region") for change in changes):
+                              note = %s, county_id = %s, revision = revision + 1,
+                              schedule_revision = schedule_revision + %s WHERE id = %s
+    """, (body.title, body.kind, body.starts, body.place, map_url, body.capacity, body.note, county_id,
+          int(schedule_changed), activity_id))
+    if schedule_changed:
         reset_arrivals(db, activity_id)
     if changes and active:
         record_activity_update(db, activity_id, body.revision + 1, body.title, changes, active)
+    if body.capacity > activity["capacity"] and not schedule_changed:
+        promote_waitlist(db, activity)
     return {"activity": activity_view(db, member["id"], activity_id), "notified": len(active) if changes else 0}
 
 
@@ -944,6 +1054,7 @@ ACTIVITY_UPDATES = f"""
                reply.withdrawn_at IS NOT NULL AS reply_withdrawn,
                CASE WHEN u.is_cancellation THEN 'cancellation'
                     WHEN u.is_publication THEN 'publication'
+                    WHEN u.is_waitlist_promotion THEN 'waitlist_promotion'
                     WHEN u.reply_id IS NULL THEN 'schedule' ELSE 'reply' END AS kind
         FROM activity_updates u JOIN update_recipients r ON r.update_id = u.id
         JOIN activities a ON a.id = u.activity_id
@@ -976,6 +1087,12 @@ def inbox(db: Database, member: Member):
             WHERE ai.member_id = v.id AND ai.declined_at IS NULL AND a.visibility = 'invite_only'
                 AND a.cancelled_at IS NULL AND a.starts > statement_timestamp()
                 AND NOT EXISTS (SELECT 1 FROM registrations r WHERE r.activity_id = a.id AND r.member_id = v.id)
+            UNION ALL
+            SELECT 'waitlist_confirmation', a.id, a.title, a.organizer_id, a.starts
+            FROM activity_waitlist w JOIN activities a ON a.id = w.activity_id, viewer v
+            WHERE w.member_id = v.id AND w.status = 'queued' AND a.visibility = 'public'
+                AND w.confirmed_schedule_revision <> a.schedule_revision
+                AND a.cancelled_at IS NULL AND a.starts > statement_timestamp()
         ), activity_notices AS ({ACTIVITY_UPDATES}), local_notices AS (
             SELECT 'local_reply' AS kind, r.id, p.id AS post_id,
                    CASE WHEN NOT r.moderation_hidden THEN m.name END AS author, n.read_at,

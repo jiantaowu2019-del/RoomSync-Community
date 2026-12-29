@@ -28,6 +28,9 @@ export function Chip({ item, member }: { item: Activity; member: Member }) {
   let tone = 'open'
   if (item.cancelled) [label, tone] = ['Activity cancelled', 'cancelled']
   else if (item.outcome) [label, tone] = [outcomeLabels[item.outcome], item.outcome === 'held' ? 'joined' : 'closed']
+  else if (item.waitlist_state === 'closed') [label, tone] = ['Waitlist closed', 'closed']
+  else if (item.waitlist_state === 'confirm') [label, tone] = ['Waitlist confirmation needed', 'open']
+  else if (item.waitlist_state === 'queued') [label, tone] = ['Waitlisted', 'open']
   else if (isClosed(item)) [label, tone] = ['Registration closed', 'closed']
   else if (item.registration === 'joined') [label, tone] = ['Registered', 'joined']
   else if (item.invitation === 'declined') [label, tone] = ['Invitation declined', 'cancelled']
@@ -62,7 +65,7 @@ export function Cards({ items, member, open, changed, empty, nextStep, actions }
           {item.region_name && <span className="rs-card-meta">{item.region_name}</span>}
           <span className="rs-badges"><Chip item={item} member={member} />
             {!isClosed(item) && <span className="rs-card-meta">{spots(item)} spots left</span>}
-            {item.registration === 'withdrawn' && <span className="rs-card-meta">Previously cancelled</span>}
+            {item.registration === 'withdrawn' && !item.waitlist_id && <span className="rs-card-meta">Previously cancelled</span>}
             {changed.has(item.id) && <span className="rs-chip" data-tone="open">Schedule changed</span>}
           </span>
           {nextStep && <span className="rs-card-next">{nextStep(item)} →</span>}
