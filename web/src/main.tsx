@@ -11,6 +11,7 @@ import { RegionPicker, regionName } from './regions'
 import { AudiencePicker, FriendsPage } from './friends'
 import { LocalPostDetail, LocalPosts } from './localPosts'
 import { LocalGuide } from './localGuide'
+import { VenueSubmissionQueue } from './guideSubmissions'
 import { MyReports, ReviewQueue } from './reports'
 import { OutcomePanel } from './outcome'
 import { WaitlistActions } from './waitlist'
@@ -666,7 +667,8 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
           <FriendsPage relationships={friends} focusRequest={route.friendTarget}
             onChange={items => { setFriends(items); setRefresh(value => value + 1) }} error={friendError} />
         </>}
-        {mode === 'browse' && route.page === 'reports' && (route.id === 'queue' ? <ReviewQueue /> : <MyReports />)}
+        {mode === 'browse' && route.page === 'reports' &&
+          (route.id === 'queue' ? <ReviewQueue /> : route.id === 'venues' ? <VenueSubmissionQueue /> : <MyReports />)}
         {mode === 'browse' && !route.id && route.page === 'updates' && <>
           {inboxError && <div className="rs-error rs-feedback" role="alert">{inboxError}
             <Button onClick={() => setRefresh(value => value + 1)}>Retry Inbox</Button></div>}

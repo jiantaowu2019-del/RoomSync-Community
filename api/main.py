@@ -18,7 +18,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 
-from . import local_guide
+from . import guide_submissions, local_guide
 from .accounts import (AccountDraft, AccountInvitationDraft, InvitationLookup, Login, create_account,
                        digest, find_invitation, issue_invitation, verify_password)
 from .attendance import activity_calendar, configured_ledger_origin, https_map_url
@@ -310,6 +310,38 @@ def remove_guide_save(venue_id: str, db: Database, member: Member):
 @app.post("/api/local-guide/venues/{venue_id}/notes", status_code=201)
 def publish_guide_note(venue_id: str, body: local_guide.GuideNote, db: Database, member: Member):
     return local_guide.post_note(db, member["id"], venue_id, body)
+
+
+@app.get("/api/local-guide/submissions")
+def guide_own_submissions(db: Database, member: Member):
+    return guide_submissions.list_submissions(db, member["id"])
+
+
+@app.post("/api/local-guide/submissions", status_code=201)
+def create_guide_submission(body: guide_submissions.SubmissionDraft, db: Database, member: Member):
+    return guide_submissions.create(db, member["id"], body)
+
+
+@app.get("/api/local-guide/submissions/{submission_id}")
+def guide_own_submission(submission_id: str, db: Database, member: Member):
+    return guide_submissions.submission(db, submission_id, member["id"])
+
+
+@app.put("/api/local-guide/submissions/{submission_id}")
+def resubmit_guide_venue(submission_id: str, body: guide_submissions.Resubmission, db: Database, member: Member):
+    return guide_submissions.resubmit(db, member["id"], submission_id, body)
+
+
+@app.get("/api/moderation/venue-submissions")
+def guide_review_queue(db: Database, member: Member):
+    require_reviewer(db, member["id"])
+    return guide_submissions.list_submissions(db)
+
+
+@app.post("/api/moderation/venue-submissions/{submission_id}/decision")
+def review_guide_submission(submission_id: str, body: guide_submissions.ReviewDraft, db: Database, member: Member):
+    require_reviewer(db, member["id"])
+    return guide_submissions.review(db, member["id"], submission_id, body)
 
 
 @app.get("/api/local-posts")

@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { message, request, type Member, type RegionState } from './api'
-import { Button, Filter, Heading } from './views'
+import { Button, Filter, Heading, LocationLinks } from './views'
+import { GuideSubmissions, guideSports as sports, guideSettings as settings, isGuideSubmissionView } from './guideSubmissions'
+import { VenueMap } from './guideMap'
+import { ReportControl } from './reports'
 import './localGuide.css'
 
-const sports = { badminton: 'Badminton', basketball: 'Basketball', tennis: 'Tennis', pickleball: 'Pickleball' } as const
 const sportChoices = ['all', ...Object.keys(sports) as Sport[]] as const
-const settings = { indoor: 'Indoor', outdoor: 'Outdoor' } as const
 const topics = { access: 'Access & parking', cost: 'Cost & booking', conditions: 'Court conditions', other: 'Other' } as const
 const countyLabels: Record<string, string> = { 'us-ny-queens': 'Queens', 'us-ny-kings': 'Brooklyn', 'us-ny-nassau': 'Nassau' }
 const noteDate = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric', year: 'numeric' })
@@ -15,9 +16,10 @@ type Venue = {
   id: string; county_id: string; county_name: string; name: string; neighborhood: string; sport: Sport
   setting: keyof typeof settings; description: string; cost: string; booking: string; entrance: string
   facilities: string; is_sample: boolean; saved: boolean; note_count: number
+  address: string | null
 }
 type Note = { id: number; author: string; visit_date: string; topic: keyof typeof topics; body: string }
-type VenueDetail = Venue & { notes: Note[] }
+type VenueDetail = Venue & { notes: Note[]; map_url: string | null }
 type GuideData = Venue[] | VenueDetail
 type List = 'browse' | 'saved'
 type Filters = { county: string; sport: 'all' | Sport; setting: string; search: string }
@@ -40,8 +42,9 @@ export function LocalGuide({ id, fromSaved, member, regions, regionError, open }
   open: (id: string, fromSaved?: boolean) => void
 }) {
   const list: List = id === 'saved' || fromSaved ? 'saved' : 'browse'
-  const detail = id !== '' && id !== 'saved'
-  const path = detail ? 'local-guide/venues/' + id : list === 'saved' ? 'local-guide/saved' : 'local-guide/venues'
+  const submissionView = isGuideSubmissionView(id)
+  const detail = id !== '' && id !== 'saved' && !submissionView
+  const path = submissionView ? '' : detail ? 'local-guide/venues/' + id : list === 'saved' ? 'local-guide/saved' : 'local-guide/venues'
   const [filters, setFilters] = useState<Filters>({ ...emptyFilters, county: 'us-ny-queens' })
   const [result, setResult] = useState<{ path: string; data: GuideData }>()
   const [refresh, setRefresh] = useState(0)
@@ -54,12 +57,16 @@ export function LocalGuide({ id, fromSaved, member, regions, regionError, open }
   const failed = loadError?.path === path ? loadError.text : ''
 
   useEffect(() => {
+    if (!path) return
     const version = ++latest.current
     setLoadError(undefined)
     request<GuideData>(path).then(next => {
       if (version === latest.current) setResult({ path, data: next })
     }, failure => {
-      if (version === latest.current) setLoadError({ path, text: message(failure) })
+      if (version === latest.current) {
+        setResult(undefined)
+        setLoadError({ path, text: message(failure) })
+      }
     })
     return () => { ++latest.current }
   }, [path, refresh])
@@ -96,12 +103,14 @@ export function LocalGuide({ id, fromSaved, member, regions, regionError, open }
   const venues = Array.isArray(data) ? data.filter(venue => list === 'saved' ||
     ((!filters.county || venue.county_id === filters.county) && (filters.sport === 'all' || venue.sport === filters.sport)
       && (!filters.setting || venue.setting === filters.setting)
-      && [venue.name, venue.neighborhood, sports[venue.sport], settings[venue.setting]].join(' ').toLocaleLowerCase('en-US').includes(term))) : []
+      && [venue.name, venue.neighborhood, venue.address, sports[venue.sport], settings[venue.setting]].join(' ').toLocaleLowerCase('en-US').includes(term))) : []
   const county = countyLabels[filters.county] ?? counties.find(item => item.id === filters.county)?.name
   return <div className="rs-guide">
-    <Filter group="Local Guide views" choices={['browse', 'saved'] as const} value={list}
-      label={option => option === 'browse' ? 'Browse' : 'Saved places'}
-      onSelect={option => open(option === 'browse' ? '' : 'saved')} />
+    <Filter group="Local Guide views" choices={['', 'saved', 'add', 'submissions'] as const}
+      value={submissionView ? id === 'add' ? 'add' : 'submissions' : list === 'browse' ? '' : 'saved'}
+      label={option => ({ '': 'Browse', saved: 'Saved places', add: 'Add a place', submissions: 'My submissions' })[option]}
+      onSelect={option => open(option)} />
+    {submissionView ? <GuideSubmissions key={id} id={id} regions={regions} open={open} /> : <>
     {detail && <Button style="rs-back" onClick={() => open(list === 'saved' ? 'saved' : '')}>
       ← {list === 'saved' ? 'Saved places' : 'Browse places'}
     </Button>}
@@ -121,7 +130,7 @@ export function LocalGuide({ id, fromSaved, member, regions, regionError, open }
         {regionError && <p className="rs-error" role="alert">{regionError}</p>}
         <div className="rs-guide-filter-fields">
           <label className="rs-field">Search places
-            <input type="search" placeholder="Venue, sport, or neighborhood" ref={search} value={filters.search}
+            <input type="search" placeholder="Venue, address, or neighborhood" ref={search} value={filters.search}
               onChange={event => setFilters({ ...filters, search: event.target.value })} /></label>
           <label className="rs-field">County
             <select value={filters.county} onChange={event => setFilters({ ...filters, county: event.target.value })}>
@@ -170,6 +179,7 @@ export function LocalGuide({ id, fromSaved, member, regions, regionError, open }
         </div>
       </article>)}
     </div>}
+    </>}
   </div>
 }
 
@@ -227,9 +237,15 @@ function GuideDetail({ venue, member, saving, toggleSave, onPost }: {
       <div className="rs-guide-detail-intro">
         <div><p className="rs-eyebrow">{sports[venue.sport]} · {venue.neighborhood} · {venue.county_name}</p>
           <h1>{venue.name}</h1><p className="rs-muted">{venue.description}</p>
+          {venue.address && <p>{venue.address}</p>}
           {venue.is_sample && <p className="rs-card-meta">Fictional sample venue. The visit details are illustrative.</p>}
         </div>
         <SaveButton venue={venue} busy={saving} change={toggleSave} />
+      </div>
+      <div className="rs-guide-detail-actions">
+        {venue.address && <div className="rs-actions"><VenueMap name={venue.name} address={venue.address} mapUrl={venue.map_url} />
+          <LocationLinks destination={venue.address} mapUrl={null} /></div>}
+        <ReportControl venueId={venue.id} />
       </div>
     </header>
     <div className="rs-guide-detail-grid">
@@ -237,7 +253,7 @@ function GuideDetail({ venue, member, saving, toggleSave, onPost }: {
         <h2 id="guide-visit">Plan your visit</h2>
         <dl className="rs-guide-facts">
           {(['cost', 'booking', 'entrance', 'facilities'] as const).map(field =>
-            <div key={field}><dt>{field}</dt><dd>{venue[field]}</dd></div>)}
+            <div key={field}><dt>{field}</dt><dd>{venue[field] || 'Not provided'}</dd></div>)}
         </dl>
       </section>
       <section className="rs-panel rs-guide-notes" aria-labelledby="guide-notes">
@@ -270,6 +286,7 @@ function GuideDetail({ venue, member, saving, toggleSave, onPost }: {
               <time dateTime={note.visit_date}>{noteDate.format(new Date(note.visit_date + 'T00:00:00Z'))}</time></p></div>
               <span className="rs-chip" data-tone="open">{topics[note.topic]}</span></header>
             <p className="rs-member-text" dir="auto">{note.body}</p>
+            <div><ReportControl venueId={venue.id} noteId={note.id} /></div>
           </li>)}
         </ol> : <p className="rs-muted">No community notes yet. Share something you learned on your visit.</p>}
       </section>

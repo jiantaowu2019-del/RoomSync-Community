@@ -53,6 +53,13 @@
 #rs-activity-concept .rs-guide-composer input[type="date"] { max-width: 100%; }
 #rs-activity-concept .rs-guide-note-list { list-style: none; margin: 0; padding: 0; }
 #rs-activity-concept .rs-guide-note { display: grid; gap: 6px; border-top: 1px solid var(--rs-line); padding-block: 9px; overflow-wrap: anywhere; }
+#rs-activity-concept .rs-guide-detail-actions { display: grid; gap: 8px; justify-items: start; padding: 0 14px 14px; }
+#rs-activity-concept .rs-guide-submission-form { display: grid; gap: 10px; }
+#rs-activity-concept .rs-guide-submission-form details > div { padding-top: 8px; }
+#rs-activity-concept .rs-guide-evidence { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin: 0; }
+#rs-activity-concept .rs-guide-evidence > div { background: var(--rs-canvas); border-radius: 8px; padding: 8px; min-width: 0; }
+#rs-activity-concept .rs-guide-evidence dt { color: var(--rs-muted); font-size: 12px; }
+#rs-activity-concept .rs-guide-evidence dd { margin: 4px 0 0; overflow-wrap: anywhere; }
 @media (max-width: 760px) {
   #rs-activity-concept .rs-guide-filter-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   #rs-activity-concept .rs-guide-filter-fields > :first-child { grid-column: 1 / -1; }
@@ -61,6 +68,7 @@
   #rs-activity-concept .rs-guide-detail-grid, #rs-activity-concept .rs-guide-composer-fields { grid-template-columns: minmax(0, 1fr); }
   #rs-activity-concept .rs-guide-hero { grid-template-columns: 1.9fr 1fr; }
   #rs-activity-concept .rs-guide-hero .rs-guide-court { width: 88%; }
+  #rs-activity-concept .rs-guide-evidence { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 360px) {
   #rs-activity-concept .rs-nav { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }

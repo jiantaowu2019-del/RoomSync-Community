@@ -1,6 +1,7 @@
 import re
 from datetime import date
 from typing import Literal
+from urllib.parse import urlencode
 from uuid import UUID
 
 from fastapi import HTTPException
@@ -30,8 +31,10 @@ class GuideNote(BaseModel):
 
 
 VENUES = """
-    SELECT v.*, c.name AS county_name, s.member_id IS NOT NULL AS saved,
-           (SELECT count(*)::int FROM guide_notes n WHERE n.venue_id = v.id) AS note_count
+    SELECT v.id, v.county_id, v.name, v.neighborhood, v.sport, v.setting, v.description, v.cost,
+           v.booking, v.entrance, v.facilities, v.is_sample, v.address,
+           c.name AS county_name, s.member_id IS NOT NULL AS saved,
+           (SELECT count(*)::int FROM guide_notes n WHERE n.venue_id = v.id AND NOT n.moderation_hidden) AS note_count
     FROM guide_venues v JOIN counties c ON c.id = v.county_id
     LEFT JOIN guide_saves s ON s.venue_id = v.id AND s.member_id = %s
 """
@@ -41,23 +44,29 @@ NOTES = """
 """
 
 
+def lookup_url(name, address):
+    if address:
+        return "https://www.google.com/maps/search/?" + urlencode({"api": 1, "query": f"{name}, {address}"})
+    return None
+
+
 def list_venues(db, member_id, saved_only=False):
     if saved_only:
-        return db.execute(VENUES + " WHERE s.member_id IS NOT NULL ORDER BY s.saved_at DESC, v.id",
+        return db.execute(VENUES + " WHERE NOT v.moderation_hidden AND s.member_id IS NOT NULL ORDER BY s.saved_at DESC, v.id",
                           (member_id,)).fetchall()
-    return db.execute(VENUES + " ORDER BY v.name, v.id", (member_id,)).fetchall()
+    return db.execute(VENUES + " WHERE NOT v.moderation_hidden ORDER BY v.name, v.id", (member_id,)).fetchall()
 
 
 def venue_detail(db, member_id, venue_id):
+    require_venue(db, venue_id)
     venue = db.execute(VENUES + " WHERE v.id = %s", (member_id, venue_id)).fetchone()
-    if venue is None:
-        raise HTTPException(404, "Venue not found.")
-    notes = db.execute(NOTES + " WHERE n.venue_id = %s ORDER BY n.posted_at DESC, n.id DESC", (venue_id,)).fetchall()
-    return {**venue, "note_count": len(notes), "notes": notes}
+    notes = db.execute(NOTES + " WHERE n.venue_id = %s AND NOT n.moderation_hidden ORDER BY n.posted_at DESC, n.id DESC",
+                       (venue_id,)).fetchall()
+    return {**venue, "note_count": len(notes), "notes": notes, "map_url": lookup_url(venue["name"], venue["address"])}
 
 
 def require_venue(db, venue_id):
-    if not db.execute("SELECT 1 FROM guide_venues WHERE id = %s FOR KEY SHARE", (venue_id,)).fetchone():
+    if not db.execute("SELECT 1 FROM guide_venues WHERE id = %s AND NOT moderation_hidden FOR SHARE", (venue_id,)).fetchone():
         raise HTTPException(404, "Venue not found.")
 
 
@@ -86,8 +95,10 @@ def post_note(db, member_id, venue_id, body):
     """, (venue_id, member_id, body.topic, body.visit_date, body.body, body.request_key)).fetchone()
     if entry:
         return db.execute(NOTES + " WHERE n.id = %s", (entry["id"],)).fetchone()
-    previous = db.execute(NOTES + " WHERE n.venue_id = %s AND n.author_id = %s AND n.request_key = %s",
+    previous = db.execute(NOTES + " WHERE n.venue_id = %s AND n.author_id = %s AND n.request_key = %s AND NOT n.moderation_hidden",
                           (venue_id, member_id, body.request_key)).fetchone()
+    if not previous:
+        raise HTTPException(404, "Note not found.")
     if (previous["topic"], previous["visit_date"], previous["body"]) != (body.topic, body.visit_date, body.body):
         raise HTTPException(409, "This submission was already used for another note.")
     return previous
