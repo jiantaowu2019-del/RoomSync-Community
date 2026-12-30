@@ -43,11 +43,15 @@ def seed_demo_members(db):
             add_demo_credential(db, member_id)
 
 
+def seed_guide_venues(db):
+    db.execute(Path(__file__).with_name("local_guide_fixtures.sql").read_text(encoding="utf-8"))
+
+
 def initialize(db, fixtures=False):
     first_account_setup = db.execute("SELECT to_regclass('account_credentials') IS NULL").fetchone()[0]
     for filename in ("schema.sql", "categories.sql", "coordination.sql", "attendance.sql", "regions.sql", "invitations.sql",
                      "local_posts.sql", "accounts.sql", "inbox.sql", "moderation.sql", "cancellation_updates.sql",
-                     "activity_follow_through.sql", "meetup.sql", "waitlist.sql"):
+                     "activity_follow_through.sql", "meetup.sql", "waitlist.sql", "local_guide.sql"):
         db.execute(Path(__file__).with_name(filename).read_text(encoding="utf-8"))
     if first_account_setup:
         # These existing identities could sign in before credentials moved into PostgreSQL.
@@ -56,6 +60,7 @@ def initialize(db, fixtures=False):
             add_demo_credential(db, member_id)
     if not fixtures:
         return
+    seed_guide_venues(db)
     seed_demo_members(db)
     registered = {member_id for (member_id,) in db.execute(
         "SELECT member_id FROM account_credentials WHERE NOT is_demo"

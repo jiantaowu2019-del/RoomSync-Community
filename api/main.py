@@ -18,6 +18,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 
+from . import local_guide
 from .accounts import (AccountDraft, AccountInvitationDraft, InvitationLookup, Login, create_account,
                        digest, find_invitation, issue_invitation, verify_password)
 from .attendance import activity_calendar, configured_ledger_origin, https_map_url
@@ -279,6 +280,36 @@ def choose_county(body: SelectedCounty, db: Database, member: Member):
         ON CONFLICT (member_id) DO UPDATE SET county_id = excluded.county_id
     """, (member["id"], body.county_id))
     return {"county_id": body.county_id, "state_id": county["state_id"]}
+
+
+@app.get("/api/local-guide/venues")
+def guide_venues(db: Database, member: Member):
+    return local_guide.list_venues(db, member["id"])
+
+
+@app.get("/api/local-guide/saved")
+def guide_saved(db: Database, member: Member):
+    return local_guide.list_venues(db, member["id"], saved_only=True)
+
+
+@app.get("/api/local-guide/venues/{venue_id}")
+def guide_venue(venue_id: str, db: Database, member: Member):
+    return local_guide.venue_detail(db, member["id"], venue_id)
+
+
+@app.put("/api/local-guide/venues/{venue_id}/save")
+def save_guide_venue(venue_id: str, db: Database, member: Member):
+    return local_guide.change_save(db, member["id"], venue_id, saved=True)
+
+
+@app.delete("/api/local-guide/venues/{venue_id}/save")
+def remove_guide_save(venue_id: str, db: Database, member: Member):
+    return local_guide.change_save(db, member["id"], venue_id, saved=False)
+
+
+@app.post("/api/local-guide/venues/{venue_id}/notes", status_code=201)
+def publish_guide_note(venue_id: str, body: local_guide.GuideNote, db: Database, member: Member):
+    return local_guide.post_note(db, member["id"], venue_id, body)
 
 
 @app.get("/api/local-posts")

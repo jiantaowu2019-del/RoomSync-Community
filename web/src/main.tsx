@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { Bell, CalendarDays, Compass, Flag, UsersRound } from 'lucide-react'
+import { Bell, CalendarDays, Compass, Flag, MapPin, UsersRound } from 'lucide-react'
 import { ApiError, kindLabels, kinds, message, request, type Activity, type Draft, type EditResult,
   type CountyPreference, type FriendRelationship, type LocalPost, type Member, type RegionState,
   type Inbox, type InboxTask, type InboxUpdate, type Review, type Update, type Visibility } from './api'
@@ -10,6 +10,7 @@ import { PrivateLedger, ShareActivity } from './attendance'
 import { RegionPicker, regionName } from './regions'
 import { AudiencePicker, FriendsPage } from './friends'
 import { LocalPostDetail, LocalPosts } from './localPosts'
+import { LocalGuide } from './localGuide'
 import { MyReports, ReviewQueue } from './reports'
 import { OutcomePanel } from './outcome'
 import { WaitlistActions } from './waitlist'
@@ -22,6 +23,7 @@ import './site.css'
 
 const nav = [
   { key: 'discover', label: 'Discover', Icon: Compass },
+  { key: 'guide', label: 'Local Guide', Icon: MapPin },
   { key: 'mine', label: 'My Activities', Icon: CalendarDays },
   { key: 'updates', label: 'Inbox', Icon: Bell },
   { key: 'friends', label: 'Friends', Icon: UsersRound },
@@ -36,14 +38,16 @@ const readRoute = () => {
   const [path, query] = window.location.hash.replace(/^#\/?/, '').split('?', 2)
   const [section, id, target] = path.split('/')
   const page: Section = section === 'inbox' ? 'updates' : section === 'mine' || section === 'updates'
-    || section === 'friends' || section === 'posts' || section === 'reports'
+    || section === 'friends' || section === 'posts' || section === 'reports' || section === 'guide'
     ? section : 'discover'
   const question = Number(/^question-([1-9]\d*)$/.exec(target ?? '')?.[1])
   const params = new URLSearchParams(query)
   const selected = params.get('tab')
   const tab = page === 'mine' ? tabs.find(value => value.toLowerCase() === selected) ?? 'Joined' : undefined
-  return { page, id: /^[a-z0-9]+$/.test(id ?? '') ? id : '',
+  const validId = page === 'guide' ? /^[a-z0-9]+(?:-[a-z0-9]+)*$/ : /^[a-z0-9]+$/
+  return { page, id: validId.test(id ?? '') ? id : '',
     question: Number.isSafeInteger(question) ? question : undefined, tab,
+    guideFromSaved: page === 'guide' && params.get('from') === 'saved',
     reply: page === 'posts' && /^reply-[1-9]\d*$/.test(target ?? '') ? target : undefined,
     fromInbox: params.get('from') === 'inbox',
     meetup: params.get('focus') === 'meet-up',
@@ -127,16 +131,17 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
   const lastInboxItem = useRef<string | null>(null)
 
   function move(page: Section, id = '', question?: number, myTab = tab, target: {
-    reply?: string; fromInbox?: boolean; friendTarget?: string; meetup?: boolean
+    reply?: string; fromInbox?: boolean; friendTarget?: string; meetup?: boolean; guideFromSaved?: boolean
   } = {}) {
     const targetTab = page === 'mine' ? myTab : undefined
-    const { reply, fromInbox = false, friendTarget, meetup = false } = target
-    setRoute({ page, id, question, tab: targetTab, reply, fromInbox, friendTarget, meetup })
+    const { reply, fromInbox = false, friendTarget, meetup = false, guideFromSaved = false } = target
+    setRoute({ page, id, question, tab: targetTab, reply, fromInbox, friendTarget, meetup, guideFromSaved })
     if (!id) setActivity(null)
     if (targetTab) setTab(targetTab)
     const query = new URLSearchParams()
     if (targetTab && targetTab !== 'Joined') query.set('tab', targetTab.toLowerCase())
     if (fromInbox) query.set('from', 'inbox')
+    if (guideFromSaved) query.set('from', 'saved')
     if (friendTarget) query.set('focus', friendTarget)
     if (meetup) query.set('focus', 'meet-up')
     const hash = '#/' + (page === 'updates' ? 'inbox' : page) + (id ? '/' + id : '')
@@ -200,7 +205,7 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
       + (stateId ? '&state_id=' + encodeURIComponent(stateId) : '')
       + (countyId ? '&county_id=' + encodeURIComponent(countyId) : '')
   useEffect(() => {
-    if (mode !== 'browse' || route.page === 'posts' || route.page === 'reports'
+    if (mode !== 'browse' || route.page === 'posts' || route.page === 'reports' || route.page === 'guide'
       || (!route.id && (route.page === 'updates' || route.page === 'friends'))) return
     let live = true
     const path = route.id ? 'activities/' + route.id : listKey
@@ -425,7 +430,7 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
     else move('updates', item.id)
   }
 
-  const isActivityRoute = route.page !== 'posts' && route.page !== 'reports'
+  const isActivityRoute = route.page !== 'posts' && route.page !== 'reports' && route.page !== 'guide'
   const active = isActivityRoute && activity?.id === route.id ? activity : null
   const updates = inbox?.updates ?? []
   const unreadSchedules = new Map<string, Update>()
@@ -628,6 +633,9 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
           id={route.id} replyTarget={route.reply} fromInbox={route.fromInbox}
           back={() => move(route.fromInbox ? 'updates' : 'posts')} createActivity={post => startForm({ post })}
           viewActivity={id => move('discover', id)} />}
+        {mode === 'browse' && route.page === 'guide' && <LocalGuide id={route.id} fromSaved={route.guideFromSaved}
+          member={member} regions={regions} regionError={regionError}
+          open={(id, guideFromSaved) => move('guide', id, undefined, tab, { guideFromSaved })} />}
         {mode === 'browse' && !route.id && route.page === 'mine' && <>
           <Heading title="My Activities" />
           <Filter group="My Activities tabs" choices={tabs} value={tab}
