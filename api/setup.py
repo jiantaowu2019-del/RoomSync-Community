@@ -44,14 +44,23 @@ def seed_demo_members(db):
 
 
 def seed_guide_venues(db):
+    if db.execute("SELECT 1 FROM guide_venues WHERE public_source_url IS NOT NULL LIMIT 1").fetchone():
+        raise ValueError("Load fictional fixtures in a separate database from the Queens pilot.")
     db.execute(Path(__file__).with_name("local_guide_fixtures.sql").read_text(encoding="utf-8"))
+
+
+def seed_queens_pilot(db):
+    if db.execute("SELECT 1 FROM guide_venues WHERE is_sample LIMIT 1").fetchone():
+        raise ValueError("Load the Queens pilot in a separate database from fictional fixtures.")
+    db.execute(Path(__file__).with_name("queens_pilot_venues.sql").read_text(encoding="utf-8"))
 
 
 def initialize(db, fixtures=False):
     first_account_setup = db.execute("SELECT to_regclass('account_credentials') IS NULL").fetchone()[0]
     for filename in ("schema.sql", "categories.sql", "coordination.sql", "attendance.sql", "regions.sql", "invitations.sql",
                      "local_posts.sql", "accounts.sql", "inbox.sql", "moderation.sql", "cancellation_updates.sql",
-                     "activity_follow_through.sql", "meetup.sql", "waitlist.sql", "local_guide.sql", "guide_review.sql"):
+                     "activity_follow_through.sql", "meetup.sql", "waitlist.sql", "local_guide.sql", "guide_review.sql",
+                     "guide_pilot_source.sql"):
         db.execute(Path(__file__).with_name(filename).read_text(encoding="utf-8"))
     if first_account_setup:
         # These existing identities could sign in before credentials moved into PostgreSQL.
@@ -84,11 +93,18 @@ def initialize(db, fixtures=False):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--fixtures", action="store_true")
+    catalog = parser.add_mutually_exclusive_group()
+    catalog.add_argument("--fixtures", action="store_true")
+    catalog.add_argument("--pilot-queens", action="store_true", help="Load the sourced Queens pilot directory.")
+    parser.add_argument("--demo-accounts", action="store_true", help="Load synthetic sign-ins without venue or activity fixtures.")
     parser.add_argument("--reviewer", help="Grant reviewer access to an existing Community username in the selected database.")
     args = parser.parse_args()
     with psycopg.connect(os.environ.get("ROOMSYNC_DATABASE_URL", DEFAULT_DSN)) as db:
         initialize(db, args.fixtures)
+        if args.pilot_queens:
+            seed_queens_pilot(db)
+        if args.demo_accounts:
+            seed_demo_members(db)
         if args.reviewer:
             if not db.execute("SELECT 1 FROM account_credentials WHERE member_id = %s", (args.reviewer,)).fetchone():
                 parser.error("The reviewer must be an existing account in the selected database.")

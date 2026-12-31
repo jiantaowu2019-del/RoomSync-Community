@@ -42,6 +42,7 @@ export type Activity = Draft & {
   outcome: Outcome | null
   outcome_summary: string | null
   roster?: { name: string }[]
+  has_venue_photo?: boolean
 }
 export type Change = { field: 'starts' | 'place'; before: string; after: string }
   | { field: 'map_url' | 'region'; before: string | null; after: string | null }

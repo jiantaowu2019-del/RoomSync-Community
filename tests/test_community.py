@@ -217,6 +217,14 @@ def test_venue_photo_is_normalized_and_every_version_requires_a_current_registra
     for member in (host, zhou, lin):
         assert member.get(endpoint + "/" + restored_version).status_code == 404
     assert host.put(endpoint, content=photo).status_code == 404
+    assert host.get(url).json()["has_venue_photo"] is True
+    assert "has_venue_photo" not in lin.get(url).json()
+    assert zhou.delete(endpoint).status_code == 403
+    assert lin.delete(endpoint).status_code == 403
+    removed = host.delete(endpoint)
+    assert removed.status_code == 200
+    assert removed.json()["photo_version"] is None
+    assert host.get(url).json()["has_venue_photo"] is False
 
 
 def test_publish_idempotency_and_discovery(clients):

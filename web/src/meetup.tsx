@@ -19,6 +19,7 @@ export function MeetupCard({ activity, host, focus }: { activity: Activity; host
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
   const heading = useRef<HTMLHeadingElement>(null)
+  const photoInput = useRef<HTMLInputElement>(null)
   const fetchVersion = useRef(0)
   const ready = !!card || !!error
 
@@ -59,8 +60,7 @@ export function MeetupCard({ activity, host, focus }: { activity: Activity; host
       ++fetchVersion.current
       setCard(next)
       if (!route) setEditing(false)
-      return true
-    } catch (failure) { setError(message(failure)); return false }
+    } catch (failure) { setError(message(failure)) }
     finally { setSaving(false) }
   }
 
@@ -70,13 +70,13 @@ export function MeetupCard({ activity, host, focus }: { activity: Activity; host
     void change('', 'PUT', { meeting_point: fields.get('meeting_point'), recognition: fields.get('recognition') })
   }
 
-  async function savePhoto(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    const form = event.currentTarget
-    const photo = new FormData(form).get('venue_photo')
-    if (!(photo instanceof File) || !photo.size) { setError('Choose a venue photo.'); return }
+  function savePhoto(input: HTMLInputElement) {
+    const photo = input.files?.[0]
+    input.value = ''
+    if (!photo) return
+    if (!photo.size) { setError('Choose a venue photo.'); return }
     if (photo.size > 4 * 1024 * 1024) { setError('Choose a venue photo no larger than 4 MB.'); return }
-    if (await change('/photo', 'PUT', photo)) form.reset()
+    void change('/photo', 'PUT', photo)
   }
 
   return <section className="rs-panel rs-description rs-meetup" aria-labelledby="meet-up-card">
@@ -118,18 +118,20 @@ export function MeetupCard({ activity, host, focus }: { activity: Activity; host
         {!card.arrival_open && <small className="rs-muted">Check-in is available on the activity day, New York time.</small>}
       </div>
       {card.photo_version && <VenuePhoto key={card.photo_version} src={'/api/' + path + '/photo/' + card.photo_version} />}
-      {host && <form className="rs-report-form rs-meetup-photo-form" onSubmit={savePhoto}>
-        <label className="rs-field">Venue photo (optional)
-          <small id="venue-photo-audience">Only you and registered participants can see it. Use a still JPEG, PNG, or WebP up to 4 MB.</small>
-          <input type="file" name="venue_photo" accept="image/jpeg,image/png,image/webp" required
-            aria-describedby="venue-photo-audience" disabled={saving} />
-        </label>
+      {host && <div className="rs-report-form rs-meetup-photo-form">
+        <div className="rs-field">Venue photo (optional)
+          <small>Only you and registered participants can see it. Use a still JPEG, PNG, or WebP up to 4 MB.</small>
+        </div>
+        <input ref={photoInput} type="file" accept="image/jpeg,image/png,image/webp" hidden disabled={saving}
+          onChange={event => savePhoto(event.currentTarget)} />
         <div className="rs-actions">
-          <Button type="submit" disabled={saving}>{card.photo_version ? 'Replace venue photo' : 'Add venue photo'}</Button>
+          <Button disabled={saving} onClick={() => photoInput.current?.click()}>
+            {card.photo_version ? 'Replace photo' : 'Add photo'}
+          </Button>
           {card.photo_version && <Button disabled={saving}
             onClick={() => void change('/photo', 'DELETE')}>Remove venue photo</Button>}
         </div>
-      </form>}
+      </div>}
       {card.participants && <section aria-label="Participant arrivals">
         <h3>Participant arrivals</h3>
         {card.participants.length ? <ul className="rs-members">

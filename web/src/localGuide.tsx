@@ -19,7 +19,7 @@ type Venue = {
   address: string | null
 }
 type Note = { id: number; author: string; visit_date: string; topic: keyof typeof topics; body: string }
-type VenueDetail = Venue & { notes: Note[]; map_url: string | null }
+type VenueDetail = Venue & { notes: Note[]; map_url: string | null; public_source_url: string | null }
 type GuideData = Venue[] | VenueDetail
 type List = 'browse' | 'saved'
 type Filters = { county: string; sport: 'all' | Sport; setting: string; search: string }
@@ -245,6 +245,8 @@ function GuideDetail({ venue, member, saving, toggleSave, onPost }: {
       <div className="rs-guide-detail-actions">
         {venue.address && <div className="rs-actions"><VenueMap name={venue.name} address={venue.address} mapUrl={venue.map_url} />
           <LocationLinks destination={venue.address} mapUrl={null} /></div>}
+        {venue.public_source_url && <a className="rs-button" href={venue.public_source_url}
+          target="_blank" rel="noopener noreferrer">NYC Parks source</a>}
         <ReportControl venueId={venue.id} />
       </div>
     </header>

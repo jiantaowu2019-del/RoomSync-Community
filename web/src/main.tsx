@@ -385,6 +385,14 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
     })
   }
 
+  function removeCancelledVenuePhoto(item: Activity) {
+    return action(async () => {
+      await request('activities/' + item.id + '/meet-up/photo', 'DELETE')
+      setActivity(current => current?.id === item.id ? { ...current, has_venue_photo: false } : current)
+      setNotice('Venue photo removed.')
+    })
+  }
+
   function declineInvitation(item: Activity) {
     return action(async () => {
       setActivity(await request<Activity>('activities/' + item.id + '/invitation/decline', 'POST'))
@@ -590,6 +598,10 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
           </section>}
           {!active.cancelled && (host || joined) && <MeetupCard key={'meet-up-' + active.id}
             activity={active} host={host} focus={route.meetup} />}
+          {host && active.cancelled && active.has_venue_photo && <section className="rs-panel rs-description">
+            <h2>Venue photo</h2>
+            <Button disabled={busy} onClick={() => void removeCancelledVenuePhoto(active)}>Remove venue photo</Button>
+          </section>}
           <Description note={active.note} />
           {!active.cancelled && isClosed(active) && <OutcomePanel key={'outcome-' + active.id} activity={active}
             canEdit={!!host} disabled={busy} onSaved={updated => setActivity(current => current?.id === updated.id ? updated : current)}

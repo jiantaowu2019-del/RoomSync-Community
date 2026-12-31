@@ -525,6 +525,10 @@ def activity_view(db, member_id, activity_id):
             SELECT m.name FROM registrations r JOIN members m ON m.id = r.member_id
             WHERE r.activity_id = %s AND r.cancelled_at IS NULL ORDER BY r.id
         """, (activity_id,)).fetchall()
+        if a["cancelled"]:
+            a["has_venue_photo"] = db.execute("""
+                SELECT EXISTS (SELECT 1 FROM activity_venue_photos WHERE activity_id = %s) AS present
+            """, (activity_id,)).fetchone()["present"]
     return a
 
 
@@ -941,7 +945,6 @@ def save_venue_photo(activity_id: str, db: Database, member: Member,
 @app.delete("/api/activities/{activity_id}/meet-up/photo")
 def remove_venue_photo(activity_id: str, db: Database, member: Member):
     activity = lock_activity(db, activity_id, member["id"], organizer=True)
-    meetup_access(db, activity, member["id"])
     db.execute("DELETE FROM activity_venue_photos WHERE activity_id = %s", (activity_id,))
     return meetup_view(db, activity, True, None)
 

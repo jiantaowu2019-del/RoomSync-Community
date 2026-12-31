@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto'
-import { expect, test, type BrowserContext, type Page } from '@playwright/test'
+import { expect, test, type BrowserContext, type FileChooser, type Page } from '@playwright/test'
 
 const title = 'Queens badminton meet-up'
 const point = 'East entrance · Court 4'
@@ -97,13 +97,18 @@ test('registered members can find their venue and check in while the organizer m
     await hostCard.getByRole('button', { name: 'Host Is Here' }).click()
     await expect(hostCard.getByText('Host Is Here', { exact: true })).toBeVisible()
     await expect(hostCard.getByText('Only you and registered participants can see it.')).toBeVisible({ timeout: 5_000 })
-    const photoField = hostCard.locator('input[type=file]')
-    await photoField.setInputFiles({ name: 'invalid.png', mimeType: 'image/png', buffer: Buffer.from('invalid image') })
-    await hostCard.getByRole('button', { name: 'Add venue photo' }).click()
+    await expect(hostCard.locator('input[type=file]')).toBeHidden()
+    async function choosePhoto(label: string, file: Parameters<FileChooser['setFiles']>[0]) {
+      const [picker] = await Promise.all([
+        host.waitForEvent('filechooser'),
+        hostCard.getByRole('button', { name: label, exact: true }).click(),
+      ])
+      await picker.setFiles(file)
+    }
+    await choosePhoto('Add photo', { name: 'invalid.png', mimeType: 'image/png', buffer: Buffer.from('invalid image') })
     await expect(hostCard.getByRole('alert')).toHaveText('Choose a readable still JPEG, PNG, or WebP image.')
     const venueFixture = await syntheticVenue(host)
-    await photoField.setInputFiles(venueFixture)
-    await hostCard.getByRole('button', { name: 'Add venue photo' }).click()
+    await choosePhoto('Add photo', venueFixture)
     const hostPhoto = hostCard.getByRole('img', { name: 'Venue landmark for the meeting point' })
     await expect(hostPhoto).toBeVisible()
     const photoUrl = (await hostPhoto.getAttribute('src'))!
@@ -160,8 +165,7 @@ test('registered members can find their venue and check in while the organizer m
     await lin.getByRole('button', { name: 'Confirm cancellation', exact: true }).click()
     await expect(linCard).toHaveCount(0)
 
-    await photoField.setInputFiles(await syntheticVenue(host, true))
-    await hostCard.getByRole('button', { name: 'Replace venue photo' }).click()
+    await choosePhoto('Replace photo', await syntheticVenue(host, true))
     await expect(hostPhoto).not.toHaveAttribute('src', photoUrl)
     await expect(hostPhoto).toHaveJSProperty('naturalWidth', 720)
     const changedPhotoUrl = (await hostPhoto.getAttribute('src'))!
@@ -169,8 +173,7 @@ test('registered members can find their venue and check in while the organizer m
     await hostCard.getByRole('button', { name: 'Remove venue photo' }).click()
     await expect(hostPhoto).toHaveCount(0)
     expect((await zhouContext.request.get(changedPhotoUrl)).status()).toBe(404)
-    await photoField.setInputFiles(venueFixture)
-    await hostCard.getByRole('button', { name: 'Add venue photo' }).click()
+    await choosePhoto('Add photo', venueFixture)
     await expect(hostPhoto).toBeVisible()
     const restoredPhotoUrl = (await hostPhoto.getAttribute('src'))!
 
@@ -202,6 +205,14 @@ test('registered members can find their venue and check in while the organizer m
     await zhou.getByRole('button', { name: new RegExp(title + '.*Activity cancelled', 'i') }).click()
     await expect(zhou.getByText('The organizer cancelled this activity.')).toBeVisible()
     await expect(cardRegion(zhou)).toHaveCount(0)
+    await expect(zhou.getByRole('button', { name: 'Remove venue photo' })).toHaveCount(0)
+    await host.reload()
+    await expect(cardRegion(host)).toHaveCount(0)
+    await host.getByRole('button', { name: 'Remove venue photo' }).click()
+    await expect(host.getByText('Venue photo removed.')).toBeVisible()
+    await host.reload()
+    await expect(host.getByText('You cancelled this activity.')).toBeVisible()
+    await expect(host.getByRole('button', { name: 'Remove venue photo' })).toHaveCount(0)
   } finally {
     await Promise.all(contexts.map(context => context.close()))
   }

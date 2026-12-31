@@ -32,7 +32,7 @@ class GuideNote(BaseModel):
 
 VENUES = """
     SELECT v.id, v.county_id, v.name, v.neighborhood, v.sport, v.setting, v.description, v.cost,
-           v.booking, v.entrance, v.facilities, v.is_sample, v.address,
+           v.booking, v.entrance, v.facilities, v.is_sample, v.address, v.public_source_url,
            c.name AS county_name, s.member_id IS NOT NULL AS saved,
            (SELECT count(*)::int FROM guide_notes n WHERE n.venue_id = v.id AND NOT n.moderation_hidden) AS note_count
     FROM guide_venues v JOIN counties c ON c.id = v.county_id
