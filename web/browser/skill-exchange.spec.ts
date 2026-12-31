@@ -6,6 +6,8 @@ const button = (page: Page, name: string | RegExp) => page.getByRole('button', {
 const link = (page: Page, name: string) => page.getByRole('link', { name, exact: true })
 const county = (page: Page) => page.getByRole('combobox', { name: 'County', exact: true })
 const inbox = (page: Page) => button(page, /^Inbox\b/)
+const itemId = (url: string) => new URL(url).hash.split('/').at(-1)!
+const listingDescription = 'A short practice session for beginners.'
 
 async function signIn(page: Page, account: 'Casey' | 'Zhou' | 'Lin') {
   const suffix = randomBytes(5).toString('hex')
@@ -25,7 +27,7 @@ async function publish(page: Page, teach: string, learn: string) {
   const form = page.getByRole('form', { name: 'New skill listing' })
   await form.getByLabel('I can teach').fill(teach)
   await form.getByLabel('I want to learn').fill(learn)
-  await form.getByLabel('Description').fill('A short practice session for beginners.')
+  await form.getByLabel('Description').fill(listingDescription)
   await button(page, 'Publish listing').click()
   await expect(page.getByRole('heading', { name: 'Skill listing', exact: true })).toBeVisible()
   return page.url()
@@ -40,8 +42,20 @@ async function send(page: Page, listing: string, note: string) {
   return page.url()
 }
 
-test('skill exchange is county scoped with private requests, decisions and Inbox counts', async ({ browser, baseURL }) => {
-  const owner = await browser.newContext({ baseURL, viewport: { width: 1024, height: 850 } })
+async function holdDecision(page: Page, url: string) {
+  let release = () => {}
+  let writes = 0
+  const hold = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/api/skill-requests/' + itemId(url) + '/status', async route => {
+    writes += 1
+    await hold
+    await route.continue()
+  })
+  return { release, writes: () => writes }
+}
+
+test('the owner reviews full proposals and decides inline without exposing requests to another member', async ({ browser, baseURL }) => {
+  const owner = await browser.newContext({ baseURL, viewport: { width: 320, height: 850 } })
   const requester = await browser.newContext({ baseURL, viewport: { width: 390, height: 850 } })
   const bystander = await browser.newContext({ baseURL })
   try {
@@ -63,28 +77,50 @@ test('skill exchange is county scoped with private requests, decisions and Inbox
     await zhou.screenshot({ path: `${evidence}/listing-390.png`, fullPage: true })
 
     const before = await (await lin.request.get('/api/inbox')).json()
-    await send(zhou, listing, 'This request will be withdrawn.')
+    const withdrawn = await send(zhou, listing, 'This request will be withdrawn.')
     await inbox(casey).click()
-    const task = button(casey, /Zhou.*Skill exchange request/)
-    await expect(task).toHaveCount(1)
-    await button(zhou, 'Withdraw request').click()
-    await expect(zhou.getByText('Withdrawn', { exact: true })).toBeVisible()
-    await casey.reload()
+    const todo = casey.getByRole('region', { name: 'To Do' })
+    const task = todo.getByRole('article', { name: 'Skill exchange request from Zhou' })
+    const accept = task.getByRole('button', { name: 'Accept request' })
+    const decline = task.getByRole('button', { name: 'Decline request' })
+    await expect(task).toBeVisible()
+    const stale = await holdDecision(casey, withdrawn)
+    try {
+      await accept.click()
+      await expect(task.getByRole('status')).toHaveText('Saving decision…')
+      await expect(decline).toBeDisabled()
+      await button(zhou, 'Withdraw request').click()
+      await expect(zhou.getByText('Withdrawn', { exact: true })).toBeVisible()
+    } finally { stale.release() }
+    await expect(todo.getByRole('alert')).toHaveText('This exchange request has already been resolved.')
     await expect(task).toHaveCount(0)
+    await expect(todo.getByText('0 pending')).toBeVisible()
+    expect((await (await zhou.request.get('/api/inbox')).json()).updates).toEqual([])
 
     const declined = await send(zhou, listing, 'I can bring brushes this weekend.')
     await casey.reload()
-    await task.click()
+    await task.getByRole('button', { name: 'View request details' }).click()
     await expect(casey).toHaveURL(new RegExp(new URL(declined).hash + '\\?from=inbox$'))
     await expect(casey.getByText('I can bring brushes this weekend.', { exact: true })).toBeVisible()
-    await button(casey, 'Decline request').click()
-    await expect(casey.getByText('Declined', { exact: true })).toBeVisible()
+    await link(casey, '← Back to Inbox').click()
+    await expect(task.getByRole('button', { name: 'View request details' })).toBeFocused()
+    await decline.click()
+    await expect(todo.getByRole('status')).toHaveText('Exchange request declined.')
+    await expect(casey).toHaveURL(/#\/inbox$/)
+    await expect(task).toHaveCount(0)
+    await expect(todo.getByText('0 pending')).toBeVisible()
     await inbox(zhou).click()
-    await button(zhou, /Casey.*Exchange request declined/).click()
+    const declineUpdate = button(zhou, /Casey.*Exchange request declined/)
+    await expect(declineUpdate).toHaveCount(1)
+    await declineUpdate.click()
     await expect(zhou.getByText('Declined', { exact: true })).toBeVisible()
 
-    const note = 'I can bring watercolor paper on Sunday.'
+    const note = 'I can bring watercolor paper, brushes, and a spare palette.\n\n' +
+      'Sunday morning works for me. Could we start with twenty minutes of tennis practice?\n\n' +
+      'Afterward I can show you how wet-on-wet washes work and share two exercises you can practice at home.'
     const accepted = await send(zhou, listing, note)
+    expect((await lin.request.get('/api/skill-requests/' + itemId(accepted))).status()).toBe(404)
+    expect((await (await lin.request.get('/api/skill-listings/' + itemId(listing))).json()).request).toBeNull()
     await lin.goto(accepted)
     await expect(lin.getByRole('alert')).toHaveText('Exchange request not found.')
     await expect(lin.getByText(note, { exact: true })).toHaveCount(0)
@@ -94,21 +130,37 @@ test('skill exchange is county scoped with private requests, decisions and Inbox
     expect(await (await lin.request.get('/api/inbox')).json()).toEqual(before)
 
     await inbox(casey).click()
-    await task.click()
-    await expect(casey.getByText(note, { exact: true })).toBeVisible()
-    await casey.screenshot({ path: `${evidence}/owner-request-1024.png`, fullPage: true })
-    await button(casey, 'Accept request').click()
-    await expect(casey.getByText('Accepted', { exact: true })).toBeVisible()
-    await link(casey, '← Back to Inbox').click()
+    await expect(todo.getByText('1 pending')).toBeVisible()
+    for (const text of [teach, learn, listingDescription]) await expect(task.getByText(text, { exact: true })).toBeVisible()
+    const proposal = task.getByText(note)
+    await expect(proposal).toHaveJSProperty('textContent', note)
+    await expect(proposal).toHaveCSS('white-space', 'pre-wrap')
+    expect(await casey.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320)
+    expect(await proposal.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true)
+    await casey.screenshot({ path: `${evidence}/inline-inbox-320.png`, fullPage: true })
+    const decision = await holdDecision(casey, accepted)
+    try {
+      await accept.dblclick()
+      await expect(task.getByRole('status')).toHaveText('Saving decision…')
+      await expect(accept).toBeDisabled()
+      await expect(decline).toBeDisabled()
+    } finally { decision.release() }
+    await expect(todo.getByRole('status')).toHaveText('Exchange request accepted.')
+    await expect(casey).toHaveURL(/#\/inbox$/)
+    expect(decision.writes()).toBe(1)
     await expect(task).toHaveCount(0)
+    await expect(todo.getByText('0 pending')).toBeVisible()
     await inbox(zhou).click()
-    await button(zhou, /Casey.*Exchange request accepted/).click()
+    const acceptUpdate = button(zhou, /Casey.*Exchange request accepted/)
+    await expect(acceptUpdate).toHaveCount(1)
+    await acceptUpdate.click()
     await expect(zhou.getByText('Accepted', { exact: true })).toBeVisible()
     await zhou.setViewportSize({ width: 320, height: 850 })
     expect(await zhou.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320)
     await zhou.screenshot({ path: `${evidence}/accepted-320.png`, fullPage: true })
     const after = await (await lin.request.get('/api/inbox')).json()
     expect(after).toEqual(before)
+    expect((await lin.request.get('/api/skill-requests/' + itemId(accepted))).status()).toBe(404)
 
     await casey.goto(listing)
     await link(casey, 'My exchanges').click()

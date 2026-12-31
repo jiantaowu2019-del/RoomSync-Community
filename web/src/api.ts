@@ -61,10 +61,13 @@ export type InboxUpdate = Update | {
 } | {
   kind: 'skill_response'; id: string; title: string; read_at: string | null; status: 'accepted' | 'declined'
 }
-export type InboxTask = {
-  kind: 'friend_request' | 'activity_invitation' | 'waitlist_confirmation' | 'skill_request'
-  id: string; title: string; sender_id: string
+type TaskIdentity = { id: string; title: string; sender_id: string }
+export type InboxSkillTask = TaskIdentity & {
+  kind: 'skill_request'; proposal: string; listing: Pick<SkillListing, 'teach' | 'learn' | 'description'> | null
 }
+export type InboxTask = InboxSkillTask | (TaskIdentity & {
+  kind: 'friend_request' | 'activity_invitation' | 'waitlist_confirmation'
+})
 export type Inbox = { todo: InboxTask[]; updates: InboxUpdate[]; counts: { todo: number; unread: number } }
 export type DiscussionText = {
   body: string | null; created_at: string; author: string

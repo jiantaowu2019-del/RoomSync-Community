@@ -33,7 +33,7 @@ def test_skill_exchange_roles_inbox_privacy_retries_and_moderation(clients, isol
     baseline = other.get(inbox).json()
     assert [row["id"] for row in requester.get(listings + "?county_id=us-ny-queens").json()] == [listing["id"]]
     assert [row["id"] for row in requester.get(listings + "?county_id=us-ny-nassau").json()] == [nassau["id"]]
-    draft = {"key": str(uuid4()), "note": "I can bring watercolor paper."}
+    draft = {"key": str(uuid4()), "note": "I can bring watercolor paper.\n\nSunday morning works for me."}
     assert owner.post(path + "/requests", json=draft).status_code == 403
     assert requester.post(path + "/requests", json={**draft, "note": " "}).status_code == 422
     original = create_request(requester, path, draft)
@@ -54,11 +54,15 @@ def test_skill_exchange_roles_inbox_privacy_retries_and_moderation(clients, isol
     assert requester.put(read_notice).status_code == 404
     owner_todo = owner.get(inbox).json()
     assert owner_todo["counts"]["todo"] == 1
-    assert [(row["id"], row["kind"]) for row in owner_todo["todo"]] == [(original["id"], "skill_request")]
-    assert draft["note"] not in owner.get(inbox).text
+    [card] = owner_todo["todo"]
+    assert (card["id"], card["kind"], card["title"], card["sender_id"]) == (original["id"], "skill_request", "Zhou", "zhou")
+    assert card["proposal"] == draft["note"]
+    assert card["listing"] == {key: listing[key] for key in ("teach", "learn", "description")}
+    assert requester.get(inbox).json()["todo"] == []
     assert other.get(inbox).json() == baseline
     for _ in range(2):
         assert requester.put(private_url + "/status", json={"status": "withdrawn"}).json()["status"] == "withdrawn"
+    assert owner.put(private_url + "/status", json={"status": "accepted"}).status_code == 409
     assert create_request(requester, path, draft)["status"] == "withdrawn"
     assert owner.get(inbox).json()["counts"]["todo"] == 0
     assert requester.get(inbox).json()["updates"] == []
@@ -98,7 +102,8 @@ def test_skill_exchange_roles_inbox_privacy_retries_and_moderation(clients, isol
     assert requester.post("/api/reports", json={**target, "reason": "other"}).json()["id"] == report["id"]
     assert owner.get("/api/reports").json()["reports"] == []
     [review] = other.get("/api/moderation/reports").json()
-    assert review["teach"] == listing["teach"] and draft["note"] not in str(review)
+    assert review["teach"] == listing["teach"] and "Sunday morning works for me." not in str(review)
+    pending = create_request(other, path, {"key": str(uuid4()), "note": "A third member's private proposal."})
     assert other.post("/api/moderation/decisions", json={
         **target, "action": "hide", "reason": "Temporary listing review.",
     }).status_code == 201
@@ -109,14 +114,19 @@ def test_skill_exchange_roles_inbox_privacy_retries_and_moderation(clients, isol
     assert hidden_request["listing_id"] is None and hidden_request["teach"] is None
     assert hidden_request["note"] == draft["note"]
     assert other.get(url).status_code == 404 and other.get(inbox).json() == baseline
+    [hidden_card] = owner.get(inbox).json()["todo"]
+    assert hidden_card["listing"] is None and hidden_card["proposal"] == pending["note"]
+    assert requester.get(inbox).json()["todo"] == []
     assert other.post("/api/moderation/decisions", json={
         **target, "action": "restore", "reason": "Listing review complete.",
     }).status_code == 201
     assert requester.get(path).json()["request"]["status"] == "accepted"
+    [restored_card] = owner.get(inbox).json()["todo"]
+    assert restored_card["listing"] == card["listing"]
     with psycopg.connect(isolated_database) as db:
         assert db.execute("""
             SELECT status, count(*) FROM skill_exchange_requests GROUP BY status ORDER BY status
-        """).fetchall() == [("accepted", 1), ("declined", 1), ("withdrawn", 1)]
+        """).fetchall() == [("accepted", 1), ("declined", 1), ("pending", 1), ("withdrawn", 1)]
 
 
 def test_simultaneous_skill_requests_and_conflicting_decisions(clients, isolated_database):

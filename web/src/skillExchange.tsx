@@ -36,7 +36,7 @@ function Status({ value }: { value: ExchangeStatus }) {
   return <span className="rs-chip" data-tone={value === 'accepted' ? 'joined' : 'open'}>{statusLabels[value]}</span>
 }
 
-function Skills({ teach, learn }: { teach: string; learn: string }) {
+export function SkillTerms({ teach, learn }: { teach: string; learn: string }) {
   return <dl className="rs-skill-fields">
     <div><dt>I can teach</dt><dd className="rs-member-text" dir="auto">{teach}</dd></div>
     <div><dt>I want to learn</dt><dd className="rs-member-text" dir="auto">{learn}</dd></div>
@@ -110,7 +110,7 @@ export function SkillListings({ states, state, county, mine, open }: {
         {mine ? 'You have no skill listings yet.' : 'No skill listings in this area yet.'}</p>
       : <div className="rs-local-posts">{data.map(listing => (
         <a className="rs-panel rs-local-post" key={listing.id} href={'#/skills/' + listing.id}>
-          <Skills teach={listing.teach} learn={listing.learn} />
+          <SkillTerms teach={listing.teach} learn={listing.learn} />
           <span className="rs-card-meta">{listing.owner} · {listing.region_name}{listing.closed ? ' · Closed' : ''}</span>
         </a>
       ))}</div>}
@@ -151,7 +151,7 @@ export function SkillListingView({ id, viewRequest }: { id: string; viewRequest:
     {error ? <LoadError error={error} retry={retry} /> : !listing ? <p role="status">Loading skill listing…</p>
       : <article className="rs-panel rs-local-post">
         <span className="rs-card-meta">{listing.owner} · {listing.region_name}</span>
-        <Skills teach={listing.teach} learn={listing.learn} />
+        <SkillTerms teach={listing.teach} learn={listing.learn} />
         <p className="rs-member-text" dir="auto">{listing.description}</p>
         {listing.closed && <p className="rs-muted">Closed to new requests.</p>}
         {actionError && <p className="rs-error" role="alert">{actionError}</p>}
@@ -221,7 +221,7 @@ export function ExchangeDetail({ id, fromInbox, onChange }: { id: string; fromIn
           <h2>{data.is_owner ? 'From ' + data.requester : 'To ' + data.owner}</h2>
           <Status value={data.status} />
         </div>
-        {data.teach !== null && data.learn !== null ? <Skills teach={data.teach} learn={data.learn} />
+        {data.teach !== null && data.learn !== null ? <SkillTerms teach={data.teach} learn={data.learn} />
           : <p className="rs-muted">Listing unavailable.</p>}
         <div><h3>Private note</h3><p className="rs-member-text" dir="auto">{data.note}</p></div>
         {actionError && <p className="rs-error" role="alert">{actionError}</p>}

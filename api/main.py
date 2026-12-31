@@ -1246,10 +1246,17 @@ def inbox(db: Database, member: Member):
             WHERE w.member_id = v.id AND w.status = 'queued' AND a.visibility = 'public'
                 AND w.confirmed_schedule_revision <> a.schedule_revision
                 AND a.cancelled_at IS NULL AND a.starts > statement_timestamp()
-            UNION ALL
-            SELECT 'skill_request', r.id, requester.name, r.requester_id, NULL::timestamptz
+        ), skill_pending AS (
+            SELECT 'skill_request' AS kind, r.id, requester.name AS title, r.requester_id AS sender_id,
+                   NULL::timestamptz AS starts, r.note AS proposal,
+                   CASE WHEN {skill_exchange.VISIBLE_LISTING}
+                        THEN jsonb_build_object('teach', l.teach, 'learn', l.learn, 'description', p.body) END AS listing
             {skill_exchange.REQUEST_JOINS} CROSS JOIN viewer v
             WHERE p.author_id = v.id AND r.status = 'pending'
+        ), todo_items AS (
+            SELECT to_jsonb(p) AS item, p.starts, p.id FROM pending p
+            UNION ALL
+            SELECT to_jsonb(s), s.starts, s.id FROM skill_pending s
         ), activity_notices AS ({ACTIVITY_UPDATES}), local_notices AS (
             SELECT 'local_reply' AS kind, r.id, p.id AS post_id,
                    CASE WHEN NOT r.moderation_hidden THEN m.name END AS author, n.read_at,
@@ -1269,7 +1276,7 @@ def inbox(db: Database, member: Member):
             UNION ALL
             SELECT to_jsonb(s), s.created_at, s.kind, NULL::bigint FROM skill_notices s
         )
-        SELECT (SELECT coalesce(jsonb_agg(p ORDER BY p.starts NULLS FIRST, p.id), '[]') FROM pending p) AS todo,
+        SELECT (SELECT coalesce(jsonb_agg(item ORDER BY starts NULLS FIRST, id), '[]') FROM todo_items) AS todo,
                (SELECT coalesce(jsonb_agg(item ORDER BY created_at DESC, kind, id DESC, item->>'id'), '[]') FROM notices) AS updates
     """, (member["id"], member["id"])).fetchone()
     result["counts"] = {"todo": len(result["todo"]), "unread": sum(not item["read_at"] for item in result["updates"])}

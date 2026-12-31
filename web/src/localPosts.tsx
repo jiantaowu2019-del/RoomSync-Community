@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { message, request, type LocalPost, type LocalThread, type RegionState } from './api'
+import { message, request, type LocalPost, type LocalReply, type LocalThread, type RegionState } from './api'
 import { canWithdraw, ContentEditor, PostHeader, useWithdrawalClock } from './coordination'
 import { RegionPicker } from './regions'
 import { ReportControl } from './reports'
@@ -124,11 +124,15 @@ export function LocalPostDetail({ id, back, createActivity, viewActivity, replyT
 
   const ready = !!post
   const hasReply = post?.replies.some(reply => 'reply-' + reply.id === replyTarget)
+  const accepted = post?.post_kind === 'question' && post.body !== null
+    ? post.replies.find(reply => reply.id === post.accepted_reply_id && reply.body !== null) : undefined
+  const remainingReplies = post?.replies.filter(reply => reply.id !== accepted?.id) ?? []
+  const targetIsAccepted = !!accepted && 'reply-' + accepted.id === replyTarget
   useEffect(() => {
     if (ready && replyTarget) {
       (document.getElementById(replyTarget) ?? document.getElementById('local-replies-heading'))?.focus()
     }
-  }, [ready, replyTarget, hasReply])
+  }, [ready, replyTarget, hasReply, targetIsAccepted])
 
   async function write(suffix: string, method: 'POST' | 'PUT' | 'DELETE', success: string,
     data?: { body: string } | { reply_id: number | null }, key?: string) {
@@ -158,6 +162,23 @@ export function LocalPostDetail({ id, back, createActivity, viewActivity, replyT
     return saved
   }
 
+  function renderReply(reply: LocalReply) {
+    return <li key={reply.id} id={'reply-' + reply.id} tabIndex={-1}
+      data-target={replyTarget === 'reply-' + reply.id || undefined}>
+      <PostHeader post={reply} />
+      {accepted?.id === reply.id && <span className="rs-chip" data-tone="joined">Accepted answer</span>}
+      <p className={reply.body === null ? 'rs-muted' : 'rs-member-text'} dir="auto">
+        {reply.body ?? unavailableText('Reply', reply.withdrawn)}
+      </p>
+      {isQuestion && post?.is_author && post.body !== null && reply.body !== null && !accepted &&
+        <Button style="rs-primary" disabled={busy}
+          onClick={() => void write('/accepted-reply', 'PUT', 'Answer accepted.', { reply_id: reply.id })}>Accept answer</Button>}
+      {reply.body !== null && <ReportControl postId={id} replyId={reply.id} />}
+      {canWithdraw(reply) && <Button style="rs-danger" disabled={busy}
+        onClick={() => void write('/replies/' + reply.id, 'DELETE', 'Reply withdrawn.')}>Withdraw reply</Button>}
+    </li>
+  }
+
   return <>
     <Button style="rs-back" onClick={() => back(isQuestion)}>
       {fromInbox ? '← Back to Inbox' : isQuestion ? '← Back to Neighborhood Help' : '← Back to Local Posts'}
@@ -169,7 +190,7 @@ export function LocalPostDetail({ id, back, createActivity, viewActivity, replyT
       <Heading title={isQuestion ? 'Question' : 'Local post'}>{post.region_name}</Heading>
       <article className="rs-panel rs-local-post">
         <PostHeader post={post} />
-        {isQuestion && post.body !== null && <span className="rs-chip">{post.accepted_reply_id ? 'Solved' : 'Open'}</span>}
+        {isQuestion && post.body !== null && <span className="rs-chip">{accepted ? 'Solved' : 'Open'}</span>}
         <p className={post.body === null ? 'rs-muted' : 'rs-member-text'} dir="auto">{post.body ?? unavailableText('Post', post.withdrawn)}</p>
         <div className="rs-actions">
           {post.activity_id ? <Button style="rs-primary" onClick={() => viewActivity(post.activity_id!)}>View Activity</Button>
@@ -185,23 +206,15 @@ export function LocalPostDetail({ id, back, createActivity, viewActivity, replyT
         </div>
         {post.body !== null && <ReportControl postId={id} />}
       </article>
+      {accepted && <section className="rs-panel rs-discussion rs-accepted-answer" aria-label="Accepted answer">
+        <ul className="rs-replies">{renderReply(accepted)}</ul>
+      </section>}
       <section className="rs-panel rs-discussion rs-description" aria-labelledby="local-replies-heading">
         <h2 id="local-replies-heading" tabIndex={-1}>Replies</h2>
         {replyTarget && !hasReply && <p className="rs-muted">This reply is no longer available.</p>}
-        {post.replies.length ? <ul className="rs-replies" aria-label="Local post replies">
-          {post.replies.map(reply => <li key={reply.id} id={'reply-' + reply.id} tabIndex={-1}
-            data-target={replyTarget === 'reply-' + reply.id || undefined}>
-            <PostHeader post={reply} />
-            {post.accepted_reply_id === reply.id && <span className="rs-chip">Accepted answer</span>}
-            <p className={reply.body === null ? 'rs-muted' : 'rs-member-text'} dir="auto">{reply.body ?? unavailableText('Reply', reply.withdrawn)}</p>
-            {isQuestion && post.is_author && post.body !== null && reply.body !== null && !post.accepted_reply_id &&
-              <Button style="rs-primary" disabled={busy}
-                onClick={() => void write('/accepted-reply', 'PUT', 'Answer accepted.', { reply_id: reply.id })}>Accept answer</Button>}
-            {reply.body !== null && <ReportControl postId={id} replyId={reply.id} />}
-            {canWithdraw(reply) && <Button style="rs-danger" disabled={busy}
-              onClick={() => void write('/replies/' + reply.id, 'DELETE', 'Reply withdrawn.')}>Withdraw reply</Button>}
-          </li>)}
-        </ul> : <p className="rs-muted">No replies yet.</p>}
+        {remainingReplies.length ? <ul className="rs-replies" aria-label="Local post replies">
+          {remainingReplies.map(renderReply)}
+        </ul> : <p className="rs-muted">{accepted ? 'No other replies yet.' : 'No replies yet.'}</p>}
         {post.body !== null && <ContentEditor label="Your reply" submitLabel="Post reply" busy={busy}
           save={sendReply} />}
       </section>

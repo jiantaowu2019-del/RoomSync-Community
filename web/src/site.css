@@ -33,6 +33,7 @@ body { margin: 0; }
 #rs-activity-concept .rs-replies { list-style: none; margin: 0; padding-inline-start: 12px; border-inline-start: 2px solid var(--rs-line); }
 #rs-activity-concept .rs-replies li { padding-block: 5px; }
 #rs-activity-concept .rs-replies li + li { border-top: 1px solid var(--rs-line); }
+#rs-activity-concept .rs-accepted-answer { margin-block-start: 10px; }
 #rs-activity-concept .rs-post-meta { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px; font-size: 12px; overflow-wrap: anywhere; }
 #rs-activity-concept .rs-update > span:first-child { min-width: 0; overflow-wrap: anywhere; }
 #rs-activity-concept .rs-inbox { display: grid; gap: 12px; max-width: 780px; }
@@ -42,6 +43,12 @@ body { margin: 0; }
 #rs-activity-concept .rs-inbox-section > header { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
 #rs-activity-concept .rs-inbox-count { color: var(--inbox-ink); background: var(--inbox-fill); padding: 2px 7px; border-radius: 12px; font-size: 11px; font-weight: 750; white-space: nowrap; }
 #rs-activity-concept .rs-inbox-nav-counts { display: inline-flex; flex-wrap: wrap; gap: 3px; }
+#rs-activity-concept .rs-skill-request-card,
+#rs-activity-concept .rs-skill-request-listing { display: grid; gap: 8px; min-width: 0; }
+#rs-activity-concept .rs-skill-request-card h3 { overflow-wrap: anywhere; }
+#rs-activity-concept .rs-skill-request-listing { padding: 10px; border-radius: 8px; background: var(--rs-soft); }
+#rs-activity-concept .rs-skill-request-card h4,
+#rs-activity-concept .rs-skill-request-card p { margin: 0; }
 #rs-activity-concept .rs-replies li[data-target] { background: var(--rs-soft); outline: 2px solid var(--rs-accent); border-radius: 5px; padding-inline: 6px; }
 #rs-activity-concept :is(.rs-report-list, .rs-report-card, .rs-report-form, .rs-report-receipt) { display: grid; gap: 10px; min-width: 0; }
 #rs-activity-concept .rs-report-list { list-style: none; padding: 0; margin: 0; max-width: 780px; }

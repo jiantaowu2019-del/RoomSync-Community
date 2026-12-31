@@ -447,6 +447,16 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
     else move('updates', item.id)
   }
 
+  function clearSkillTask(id: string) {
+    ++pollingVersion.current
+    setInbox(current => {
+      if (!current) return current
+      const todo = current.todo.filter(item => item.kind !== 'skill_request' || item.id !== id)
+      return { ...current, todo, counts: { ...current.counts, todo: todo.length } }
+    })
+    setRefresh(value => value + 1)
+  }
+
   const isActivityRoute = isActivityPage(route.page)
   const discoverSection = discoverChoices.find(choice => discoverSections[choice] === route.page)
   const active = isActivityRoute && activity?.id === route.id ? activity : null
@@ -704,7 +714,7 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
             <Button onClick={() => setRefresh(value => value + 1)}>Retry Inbox</Button></div>}
           <InboxView data={inbox} busy={busy} failed={!!inboxError} returnKey={lastInboxItem.current}
             openUpdate={openUpdate} onTask={showInboxTask} onUpdate={item => void showUpdate(item)}
-            onActivity={id => move('updates', id)} />
+            onActivity={id => move('updates', id)} onSkillTaskResolved={clearSkillTask} />
         </>}
       </main>
     </div>

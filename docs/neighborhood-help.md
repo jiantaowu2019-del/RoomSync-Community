@@ -2,7 +2,7 @@
 
 Open **Discover → Neighborhood Help** and choose a county. Members can ask a question, reply and report questions or answers through the existing community review workflow. Questions and general posts retain independent feeds. The county selector is shared with Discover and Local Posts.
 
-The question author can accept a visible reply from that question. A solved question displays the accepted answer to other members. The author can reopen the question and choose a different answer. When the answer is withdrawn or hidden, the question opens again. Restoring a moderated answer makes it visible and leaves the answer choice to the question author.
+The question author can accept a visible reply from that question. A solved question displays the accepted answer directly below the question, with its author, date and reply actions. The other replies stay in chronological order. The author can reopen the question and choose a different answer. When the answer is withdrawn or hidden, the question opens again. Restoring a moderated answer makes it visible and leaves the answer choice to the question author.
 
 ## Local checks
 
