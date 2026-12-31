@@ -45,10 +45,11 @@ class DecisionDraft(Target):
 
 
 REPORT_VIEW = """
-    SELECT r.id, r.post_id, r.reply_id, r.venue_id, r.note_id, r.reason, r.note, r.created_at,
+    SELECT r.id, r.post_id, r.reply_id, r.venue_id, r.note_id, p.post_kind, r.reason, r.note, r.created_at,
            CASE WHEN r.decision_id IS NULL THEN 'submitted' ELSE 'reviewed' END AS status,
            d.created_at AS reviewed_at
     FROM content_reports r LEFT JOIN moderation_decisions d ON d.id = r.decision_id
+    LEFT JOIN local_posts p ON p.id = r.post_id
 """
 TARGET_MATCH = """
     (r.post_id, r.reply_id, r.venue_id, r.note_id) IS NOT DISTINCT FROM (%s::text, %s::bigint, %s::text, %s::bigint)
@@ -118,7 +119,7 @@ def queue(db):
                    count(*) FILTER (WHERE decision_id IS NULL) AS pending
             FROM content_reports GROUP BY post_id, reply_id, venue_id, note_id
         )
-        SELECT t.post_id, t.reply_id, t.venue_id, t.note_id, t.pending,
+        SELECT t.post_id, t.reply_id, t.venue_id, t.note_id, t.pending, p.post_kind, sl.teach, sl.learn,
                CASE WHEN n.id IS NOT NULL THEN n.body WHEN v.id IS NOT NULL THEN v.description
                     WHEN t.reply_id IS NULL THEN p.body ELSE r.body END AS body,
                (CASE WHEN t.reply_id IS NULL THEN p.withdrawn_at ELSE r.withdrawn_at END) IS NOT NULL AS withdrawn,
@@ -140,6 +141,7 @@ def queue(db):
                 WHERE (d.post_id, d.reply_id, d.venue_id, d.note_id)
                     IS NOT DISTINCT FROM (t.post_id, t.reply_id, t.venue_id, t.note_id)) AS decisions
         FROM targets t LEFT JOIN local_posts p ON p.id = t.post_id
+        LEFT JOIN skill_listings sl ON sl.post_id = p.id
         LEFT JOIN local_post_replies r ON r.id = t.reply_id
         LEFT JOIN guide_venues v ON v.id = t.venue_id
         LEFT JOIN guide_notes n ON n.id = t.note_id

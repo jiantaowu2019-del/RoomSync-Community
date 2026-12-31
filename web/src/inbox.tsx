@@ -9,6 +9,7 @@ function updateLabel(update: InboxUpdate) {
   if (update.kind === 'cancellation') return 'Activity cancelled by organizer'
   if (update.kind === 'publication') return 'Activity published from a post you follow'
   if (update.kind === 'waitlist_promotion') return 'You’re registered from the waitlist'
+  if (update.kind === 'skill_response') return update.status === 'accepted' ? 'Exchange request accepted' : 'Exchange request declined'
   if (update.reply_withdrawn) return 'Reply withdrawn'
   if (update.kind === 'local_reply' && update.reply_hidden) return 'Reply unavailable'
   return update.kind === 'reply' ? 'Reply to your question' : 'Reply to your local post'
@@ -36,7 +37,8 @@ export function InboxView({ data, busy, failed, returnKey, openUpdate, onTask, o
             disabled={busy} onClick={() => onTask(item)}>
             <span><strong>{item.title}</strong><span className="rs-card-meta">
               {item.kind === 'friend_request' ? 'Friend request · @' + item.sender_id
-                : item.kind === 'waitlist_confirmation' ? 'Confirm new waitlist schedule' : 'Activity invitation'}
+                : item.kind === 'skill_request' ? 'Skill exchange request'
+                  : item.kind === 'waitlist_confirmation' ? 'Confirm new waitlist schedule' : 'Activity invitation'}
             </span></span>
             <span className="rs-inbox-count">Review</span>
           </button>

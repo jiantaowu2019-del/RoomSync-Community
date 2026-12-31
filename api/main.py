@@ -18,7 +18,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 
-from . import guide_submissions, local_guide
+from . import guide_submissions, local_guide, skill_exchange
 from .accounts import (AccountDraft, AccountInvitationDraft, InvitationLookup, Login, create_account,
                        digest, find_invitation, issue_invitation, verify_password)
 from .attendance import activity_calendar, configured_ledger_origin, https_map_url
@@ -375,7 +375,8 @@ def create_local_post(body: LocalPostDraft, db: Database, member: Member):
 
 @app.get("/api/local-posts/{post_id}")
 def get_local_post(post_id: str, db: Database, member: Member):
-    lock_post(db, post_id, read=True)
+    if lock_post(db, post_id, read=True)["post_kind"] == "skill":
+        fail(404, "Local post not found.")
     return post_view(db, member["id"], post_id)
 
 
@@ -412,7 +413,8 @@ def subscribe_to_post(post_id: str, db: Database, member: Member):
 
 @app.delete("/api/local-posts/{post_id}/subscription")
 def unsubscribe_from_post(post_id: str, db: Database, member: Member):
-    lock_post(db, post_id)
+    if lock_post(db, post_id)["post_kind"] == "skill":
+        fail(404, "Local post not found.")
     db.execute("DELETE FROM local_post_subscriptions WHERE post_id = %s AND member_id = %s",
                (post_id, member["id"]))
     return post_view(db, member["id"], post_id)
@@ -422,6 +424,8 @@ def unsubscribe_from_post(post_id: str, db: Database, member: Member):
 def reply_to_local_post(post_id: str, body: Content, db: Database, member: Member,
                         idempotency_key: Annotated[UUID | None, Header()] = None):
     post = lock_post(db, post_id)
+    if post["post_kind"] == "skill":
+        fail(404, "Local post not found.")
     if idempotency_key and db.execute("""
         SELECT 1 FROM local_post_replies WHERE post_id = %s AND author_id = %s AND request_key = %s
     """, (post_id, member["id"], idempotency_key)).fetchone():
@@ -442,7 +446,8 @@ def reply_to_local_post(post_id: str, body: Content, db: Database, member: Membe
 
 @app.delete("/api/local-posts/{post_id}")
 def withdraw_local_post(post_id: str, db: Database, member: Member):
-    lock_post(db, post_id)
+    if lock_post(db, post_id)["post_kind"] == "skill":
+        fail(404, "Local post not found.")
     withdraw_content(db, member["id"], "local_posts", post_id)
     clear_accepted_reply(db, post_id)
     return post_view(db, member["id"], post_id)
@@ -457,6 +462,61 @@ def withdraw_local_reply(post_id: str, reply_id: int, db: Database, member: Memb
     withdraw_content(db, member["id"], "local_post_replies", reply_id)
     clear_accepted_reply(db, post_id, reply_id)
     return post_view(db, member["id"], post_id)
+
+
+@app.get("/api/skill-listings")
+def list_skill_listings(db: Database, member: Member, state_id: str | None = None, county_id: str | None = None,
+                        mine: bool = False):
+    if mine:
+        return skill_exchange.list_owned_listings(db, member["id"])
+    if state_id is None and county_id is None:
+        preferred = preferred_county(db, member)
+        if preferred is None:
+            return []
+        county_id = preferred["county_id"]
+    where, args = region_filter(db, state_id, county_id)
+    return skill_exchange.list_listings(db, member["id"], where, args)
+
+
+@app.post("/api/skill-listings", status_code=201)
+def create_skill_listing(body: skill_exchange.ListingDraft, db: Database, member: Member):
+    county_region(db, body.county_id)
+    return skill_exchange.create_listing(db, member["id"], body)
+
+
+@app.get("/api/skill-listings/{listing_id}")
+def get_skill_listing(listing_id: str, db: Database, member: Member):
+    return skill_exchange.get_listing(db, member["id"], listing_id)
+
+
+@app.put("/api/skill-listings/{listing_id}/availability")
+def set_skill_listing_availability(listing_id: str, body: skill_exchange.ListingAvailability, db: Database, member: Member):
+    return skill_exchange.set_listing_availability(db, member["id"], listing_id, body.closed)
+
+
+@app.post("/api/skill-listings/{listing_id}/requests", status_code=201)
+def create_skill_request(listing_id: str, body: skill_exchange.RequestDraft, db: Database, member: Member):
+    return skill_exchange.create_request(db, member["id"], listing_id, body)
+
+
+@app.get("/api/skill-requests")
+def list_skill_requests(db: Database, member: Member):
+    return skill_exchange.list_requests(db, member["id"])
+
+
+@app.get("/api/skill-requests/{request_id}")
+def get_skill_request(request_id: str, db: Database, member: Member):
+    return skill_exchange.get_request(db, member["id"], request_id)
+
+
+@app.put("/api/skill-requests/{request_id}/status")
+def decide_skill_request(request_id: str, body: skill_exchange.RequestDecision, db: Database, member: Member):
+    return skill_exchange.decide_request(db, member["id"], request_id, body.status)
+
+
+@app.put("/api/inbox/skill-exchanges/{request_id}/read")
+def read_skill_request_notice(request_id: str, db: Database, member: Member):
+    return skill_exchange.read_notice(db, member["id"], request_id)
 
 
 @app.get("/api/reports")
@@ -1186,6 +1246,10 @@ def inbox(db: Database, member: Member):
             WHERE w.member_id = v.id AND w.status = 'queued' AND a.visibility = 'public'
                 AND w.confirmed_schedule_revision <> a.schedule_revision
                 AND a.cancelled_at IS NULL AND a.starts > statement_timestamp()
+            UNION ALL
+            SELECT 'skill_request', r.id, requester.name, r.requester_id, NULL::timestamptz
+            {skill_exchange.REQUEST_JOINS} CROSS JOIN viewer v
+            WHERE p.author_id = v.id AND r.status = 'pending'
         ), activity_notices AS ({ACTIVITY_UPDATES}), local_notices AS (
             SELECT 'local_reply' AS kind, r.id, p.id AS post_id,
                    CASE WHEN NOT r.moderation_hidden THEN m.name END AS author, n.read_at,
@@ -1193,13 +1257,20 @@ def inbox(db: Database, member: Member):
             FROM local_reply_updates n JOIN local_post_replies r ON r.id = n.reply_id
             JOIN local_posts p ON p.id = r.post_id JOIN members m ON m.id = r.author_id, viewer v
             WHERE p.author_id = v.id AND r.author_id <> v.id
+        ), skill_notices AS (
+            SELECT 'skill_response' AS kind, r.id, owner.name AS title, r.status, r.notice_read_at AS read_at,
+                   r.resolved_at AS created_at
+            {skill_exchange.REQUEST_JOINS} CROSS JOIN viewer v
+            WHERE r.requester_id = v.id AND r.status IN ('accepted', 'declined')
         ), notices AS (
             SELECT to_jsonb(a) AS item, a.created_at, a.kind, a.id FROM activity_notices a
             UNION ALL
             SELECT to_jsonb(l), l.created_at, l.kind, l.id FROM local_notices l
+            UNION ALL
+            SELECT to_jsonb(s), s.created_at, s.kind, NULL::bigint FROM skill_notices s
         )
         SELECT (SELECT coalesce(jsonb_agg(p ORDER BY p.starts NULLS FIRST, p.id), '[]') FROM pending p) AS todo,
-               (SELECT coalesce(jsonb_agg(item ORDER BY created_at DESC, kind, id DESC), '[]') FROM notices) AS updates
+               (SELECT coalesce(jsonb_agg(item ORDER BY created_at DESC, kind, id DESC, item->>'id'), '[]') FROM notices) AS updates
     """, (member["id"], member["id"])).fetchone()
     result["counts"] = {"todo": len(result["todo"]), "unread": sum(not item["read_at"] for item in result["updates"])}
     return result

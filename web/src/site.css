@@ -76,6 +76,9 @@ body { margin: 0; }
 #rs-activity-concept a.rs-local-post:hover { border-color: var(--rs-accent); }
 #rs-activity-concept .rs-local-composer { margin-bottom: 10px; }
 #rs-activity-concept .rs-local-composer h2 { margin-bottom: 8px; }
+#rs-activity-concept .rs-skill-fields { display: grid; gap: 8px; margin: 0; min-width: 0; }
+#rs-activity-concept .rs-skill-fields dt { font-weight: 700; }
+#rs-activity-concept .rs-skill-fields dd { margin: 2px 0 0; }
 #rs-activity-concept .rs-friends-section { display: grid; gap: 10px; max-width: 660px; margin-bottom: 10px; }
 #rs-activity-concept .rs-friend-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; }
 #rs-activity-concept .rs-friends-list { display: grid; gap: 8px; list-style: none; padding: 0; margin: 0; }

@@ -14,6 +14,7 @@ const button = (page: Page, name: string) => page.getByRole('button', { name, ex
 const todo = (page: Page) => page.getByRole('region', { name: 'To Do', exact: true })
 const updates = (page: Page) => page.getByRole('region', { name: 'Updates', exact: true })
 const inboxNav = (page: Page) => page.getByRole('navigation', { name: 'Activity navigation' }).getByRole('button', { name: /^Inbox/ })
+const activityFacts = (page: Page) => page.getByRole('region', { name: 'Activity time, location and capacity' })
 
 async function account(context: BrowserContext, role: string, suffix: string) {
   const username = 'inbox-' + role.toLowerCase() + '-' + suffix
@@ -162,7 +163,7 @@ test('Inbox connects a local reply, friendship, private signup and schedule upda
     await expect(inviteTask).toBeVisible()
     await capture(guest, '05-private-invitation')
     await inviteTask.click()
-    await expect(guest.getByText(oldPlace, { exact: true })).toBeVisible()
+    await expect(activityFacts(guest).getByRole('definition').filter({ hasText: oldPlace })).toBeVisible()
     await expect(guest.getByText('0 registered · 4 spots left', { exact: true })).toBeVisible()
     await expect(button(guest, 'Join')).toBeEnabled()
     expect((await (await invited.request.get('/api/inbox')).json()).counts.todo).toBe(1)
@@ -193,7 +194,7 @@ test('Inbox connects a local reply, friendship, private signup and schedule upda
     await expect(schedule.getByText('Read', { exact: true })).toBeVisible()
     await capture(guest, '06-official-location-update')
     await guest.goto('/#/updates/' + id)
-    await expect(guest.getByText(newPlace, { exact: true })).toBeVisible()
+    await expect(activityFacts(guest).getByRole('definition').filter({ hasText: newPlace })).toBeVisible()
     await button(guest, 'View my activities').click()
     await guest.reload()
     const joined = guest.getByRole('article', { name: title, exact: true })

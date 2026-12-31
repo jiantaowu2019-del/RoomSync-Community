@@ -58,9 +58,12 @@ export type Update = {
 export type InboxUpdate = Update | {
   kind: 'local_reply'; id: number; post_id: string; author: string | null; read_at: string | null
   reply_withdrawn: boolean; reply_hidden: boolean
+} | {
+  kind: 'skill_response'; id: string; title: string; read_at: string | null; status: 'accepted' | 'declined'
 }
 export type InboxTask = {
-  kind: 'friend_request' | 'activity_invitation' | 'waitlist_confirmation'; id: string; title: string; sender_id: string
+  kind: 'friend_request' | 'activity_invitation' | 'waitlist_confirmation' | 'skill_request'
+  id: string; title: string; sender_id: string
 }
 export type Inbox = { todo: InboxTask[]; updates: InboxUpdate[]; counts: { todo: number; unread: number } }
 export type DiscussionText = {
@@ -74,6 +77,17 @@ export type LocalPost = DiscussionText & CountyPreference & {
   subscribed: boolean; post_kind: 'general' | 'question'; accepted_reply_id: number | null
 }
 export type LocalThread = LocalPost & { replies: LocalReply[] }
+export type ExchangeStatus = 'pending' | 'accepted' | 'declined' | 'withdrawn'
+export type SkillListing = CountyPreference & {
+  id: string; description: string; teach: string; learn: string; owner: string
+  region_name: string; is_owner: boolean; closed: boolean; created_at: string
+}
+export type SkillListingDetail = SkillListing & { request: { id: string; status: ExchangeStatus } | null }
+export type Exchange = {
+  id: string; listing_id: string | null; teach: string | null; learn: string | null
+  status: ExchangeStatus; is_owner: boolean; requester: string; owner: string
+  created_at: string; resolved_at: string | null
+}
 export type Question = Post & { replies: Post[] }
 export type Coordination = { pinned_note: string | null; questions: Question[] }
 export type Review = { changes: Change[]; count: number; waitlisted?: number }

@@ -9,28 +9,32 @@ type Reason = keyof typeof reasonLabels
 type Target = { post_id: string | null; reply_id: number | null; venue_id: string | null; note_id: number | null }
 type Report = Target & {
   id: number; reason: Reason; note: string; status: 'submitted' | 'reviewed'; created_at: string; reviewed_at: string | null
+  post_kind: 'general' | 'question' | 'skill' | null
 }
 type Decision = 'dismiss' | 'hide' | 'restore'
 const actionLabels: Record<Decision, string> = { dismiss: 'Close without action', hide: 'Hide content', restore: 'Restore content' }
 type HistoryEntry = { id: number; action: Decision; reason: string; actor: string; created_at: string }
 type ReportGroup = Target & {
+  post_kind: Report['post_kind']; teach: string | null; learn: string | null
   body: string | null; post_body: string | null; withdrawn: boolean; hidden: boolean; pending: number; author: string
   venue_name: string | null; venue_address: string | null; venue_county: string | null; evidence_url: string | null
   visit_date: string | null
-  reports: Array<Omit<Report, keyof Target | 'reviewed_at'> & { reporter: string; username: string }>
+  reports: Array<Omit<Report, keyof Target | 'reviewed_at' | 'post_kind'> & { reporter: string; username: string }>
   decisions: HistoryEntry[]
 }
 
-const targetLabel = (target: Target) => target.venue_id ? target.note_id ? 'Venue note' : 'Venue'
-  : target.reply_id === null ? 'Local post' : 'Local reply'
-const targetLink = (target: Target) => target.venue_id ? '#/guide/' + target.venue_id
-  : '#/posts/' + target.post_id + (target.reply_id ? '/reply-' + target.reply_id : '')
+type DisplayTarget = Target & { post_kind: Report['post_kind'] }
+const targetLabel = (target: DisplayTarget) => target.venue_id ? target.note_id ? 'Venue note' : 'Venue'
+  : target.post_kind === 'skill' ? 'Skill listing' : target.reply_id === null ? 'Local post' : 'Local reply'
+const targetLink = (target: DisplayTarget) => target.venue_id ? '#/guide/' + target.venue_id
+  : target.post_kind === 'skill' ? '#/skills/' + target.post_id
+    : (target.post_kind === 'question' ? '#/help/' : '#/posts/') + target.post_id + (target.reply_id ? '/reply-' + target.reply_id : '')
 const targetKey = (target: Target) => target.venue_id ? 'guide/' + target.venue_id + '/' + (target.note_id ?? 'venue')
   : target.post_id + '/' + (target.reply_id ?? 'post')
 const statusLabel = (status: Report['status']) => status === 'reviewed' ? 'Reviewed' : 'Submitted'
 
-export function ReportControl({ postId = null, replyId = null, venueId = null, noteId = null }: {
-  postId?: string | null; replyId?: number | null; venueId?: string | null; noteId?: number | null
+export function ReportControl({ postId = null, replyId = null, venueId = null, noteId = null, label: targetName }: {
+  postId?: string | null; replyId?: number | null; venueId?: string | null; noteId?: number | null; label?: string
 }) {
   const [open, setOpen] = useState(false)
   const [receipt, setReceipt] = useState<Report>()
@@ -40,7 +44,7 @@ export function ReportControl({ postId = null, replyId = null, venueId = null, n
   const trigger = useRef<HTMLButtonElement>(null)
   const reason = useRef<HTMLSelectElement>(null)
   const confirmation = useRef<HTMLDivElement>(null)
-  const label = venueId ? noteId ? 'Report this note' : 'Report this place' : replyId === null ? 'Report post' : 'Report reply'
+  const label = targetName ?? (venueId ? noteId ? 'Report this note' : 'Report this place' : replyId === null ? 'Report post' : 'Report reply')
   const reasons: Reason[] = ['spam', 'harassment', 'unsafe', 'other']
   if (venueId) reasons.unshift(...(noteId ? ['misleading'] as const : ['wrong_location', 'non_public'] as const))
 
@@ -124,7 +128,8 @@ export function MyReports() {
       <p>{reasonLabels[report.reason]} · {time(report.created_at)}</p>
       {report.note && <p className="rs-member-text" dir="auto">{report.note}</p>}
       {report.reviewed_at && <p className="rs-muted">Reviewed {time(report.reviewed_at)}</p>}
-      <a className="rs-button" href={targetLink(report)}>{report.venue_id ? 'Open venue' : 'Open original thread'}</a>
+      <a className="rs-button" href={targetLink(report)}>{report.venue_id ? 'Open venue'
+        : report.post_kind === 'skill' ? 'Open listing' : 'Open original thread'}</a>
     </li>)}</ul> : <p className="rs-panel rs-empty">You haven't submitted any reports.</p>)}
   </>
 }
@@ -168,9 +173,14 @@ function ReviewItem({ item, onDecision }: { item: ReportGroup; onDecision: () =>
       county={item.venue_county ?? ''} evidence={item.evidence_url} />}
     {item.visit_date && <p className="rs-muted">Visit date <time dateTime={item.visit_date}>{item.visit_date}</time></p>}
     {item.body && <blockquote className="rs-member-text rs-review-excerpt" dir="auto">{item.body}</blockquote>}
+    {item.teach !== null && item.learn !== null && <dl className="rs-skill-fields">
+      <div><dt>I can teach</dt><dd className="rs-member-text" dir="auto">{item.teach}</dd></div>
+      <div><dt>I want to learn</dt><dd className="rs-member-text" dir="auto">{item.learn}</dd></div>
+    </dl>}
     {item.post_body && <details><summary>Parent post</summary>
       <blockquote className="rs-member-text rs-review-excerpt" dir="auto">{item.post_body}</blockquote></details>}
-    <a className="rs-button" href={targetLink(item)}>{item.venue_id ? 'Open venue' : 'Open public thread'}</a>
+    <a className="rs-button" href={targetLink(item)}>{item.venue_id ? 'Open venue'
+      : item.post_kind === 'skill' ? 'Open listing' : 'Open public thread'}</a>
     <h3>Reports</h3>
     <ul className="rs-friends-list">{item.reports.map(report => <li key={report.id}>
       <p><strong>{report.reporter}</strong> (@{report.username}) · {reasonLabels[report.reason]} · {statusLabel(report.status)}</p>

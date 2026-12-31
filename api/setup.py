@@ -60,7 +60,7 @@ def initialize(db, fixtures=False):
     for filename in ("schema.sql", "categories.sql", "coordination.sql", "attendance.sql", "regions.sql", "invitations.sql",
                      "local_posts.sql", "accounts.sql", "inbox.sql", "moderation.sql", "cancellation_updates.sql",
                      "activity_follow_through.sql", "meetup.sql", "waitlist.sql", "local_guide.sql", "guide_review.sql",
-                     "guide_pilot_source.sql", "neighborhood_help.sql"):
+                     "guide_pilot_source.sql", "neighborhood_help.sql", "skill_exchange.sql"):
         db.execute(Path(__file__).with_name(filename).read_text(encoding="utf-8"))
     if first_account_setup:
         # These existing identities could sign in before credentials moved into PostgreSQL.
