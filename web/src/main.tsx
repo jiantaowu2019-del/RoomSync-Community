@@ -30,7 +30,7 @@ const nav = [
   { key: 'friends', label: 'Friends', Icon: UsersRound },
   { key: 'reports', label: 'Reports', Icon: Flag },
 ] as const
-type Section = typeof nav[number]['key'] | 'posts'
+type Section = typeof nav[number]['key'] | 'posts' | 'help'
 const tabs = ['Joined', 'Waitlisted', 'Organized', 'Invited'] as const
 type MyTab = typeof tabs[number]
 const activityViews = { Joined: 'joined', Waitlisted: 'waitlisted', Organized: 'hosted', Invited: 'invited' }
@@ -39,7 +39,7 @@ const readRoute = () => {
   const [path, query] = window.location.hash.replace(/^#\/?/, '').split('?', 2)
   const [section, id, target] = path.split('/')
   const page: Section = section === 'inbox' ? 'updates' : section === 'mine' || section === 'updates'
-    || section === 'friends' || section === 'posts' || section === 'reports' || section === 'guide'
+    || section === 'friends' || section === 'posts' || section === 'help' || section === 'reports' || section === 'guide'
     ? section : 'discover'
   const question = Number(/^question-([1-9]\d*)$/.exec(target ?? '')?.[1])
   const params = new URLSearchParams(query)
@@ -49,7 +49,7 @@ const readRoute = () => {
   return { page, id: validId.test(id ?? '') ? id : '',
     question: Number.isSafeInteger(question) ? question : undefined, tab,
     guideFromSaved: page === 'guide' && params.get('from') === 'saved',
-    reply: page === 'posts' && /^reply-[1-9]\d*$/.test(target ?? '') ? target : undefined,
+    reply: (page === 'posts' || page === 'help') && /^reply-[1-9]\d*$/.test(target ?? '') ? target : undefined,
     fromInbox: params.get('from') === 'inbox',
     meetup: params.get('focus') === 'meet-up',
     friendTarget: /^friend-request-[1-9]\d*$/.test(params.get('focus') ?? '') ? params.get('focus')! : undefined }
@@ -206,7 +206,7 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
       + (stateId ? '&state_id=' + encodeURIComponent(stateId) : '')
       + (countyId ? '&county_id=' + encodeURIComponent(countyId) : '')
   useEffect(() => {
-    if (mode !== 'browse' || route.page === 'posts' || route.page === 'reports' || route.page === 'guide'
+    if (mode !== 'browse' || route.page === 'posts' || route.page === 'help' || route.page === 'reports' || route.page === 'guide'
       || (!route.id && (route.page === 'updates' || route.page === 'friends'))) return
     let live = true
     const path = route.id ? 'activities/' + route.id : listKey
@@ -439,7 +439,7 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
     else move('updates', item.id)
   }
 
-  const isActivityRoute = route.page !== 'posts' && route.page !== 'reports' && route.page !== 'guide'
+  const isActivityRoute = route.page !== 'posts' && route.page !== 'help' && route.page !== 'reports' && route.page !== 'guide'
   const active = isActivityRoute && activity?.id === route.id ? activity : null
   const updates = inbox?.updates ?? []
   const unreadSchedules = new Map<string, Update>()
@@ -491,7 +491,7 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
       <Brand />
       <nav className="rs-nav" aria-label="Activity navigation">
         {nav.map(({ key, label, Icon }) => <button type="button" key={key} disabled={busy}
-          aria-current={(route.page === key || (key === 'discover' && route.page === 'posts')) && mode === 'browse' ? 'page' : undefined}
+          aria-current={(route.page === key || (key === 'discover' && (route.page === 'posts' || route.page === 'help'))) && mode === 'browse' ? 'page' : undefined}
           onClick={() => move(key)}><Icon aria-hidden="true" />{label}
           {key === 'updates' && inbox && <span className="rs-inbox-nav-counts">
             {inbox.counts.todo > 0 && <span data-inbox="todo" className="rs-inbox-count" aria-label={`${inbox.counts.todo} pending`}>{inbox.counts.todo}</span>}
@@ -615,11 +615,11 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
           </section>}
           {host && <PrivateLedger key={`ledger-${active.id}`} activityId={active.id} />}
         </>}
-        {mode === 'browse' && !route.id && (route.page === 'discover' || route.page === 'posts') && <>
+        {mode === 'browse' && !route.id && (route.page === 'discover' || route.page === 'posts' || route.page === 'help') && <>
           <Heading title="Discover" />
-          <Filter group="Discover sections" choices={['Activities', 'Local Posts'] as const}
-            value={route.page === 'posts' ? 'Local Posts' : 'Activities'}
-            onSelect={section => move(section === 'Local Posts' ? 'posts' : 'discover')} />
+          <Filter group="Discover sections" choices={['Activities', 'Local Posts', 'Neighborhood Help'] as const}
+            value={route.page === 'posts' ? 'Local Posts' : route.page === 'help' ? 'Neighborhood Help' : 'Activities'}
+            onSelect={section => move(section === 'Local Posts' ? 'posts' : section === 'Neighborhood Help' ? 'help' : 'discover')} />
           <div className="rs-region-filter" role="group" aria-label="Activity region">
             <RegionPicker filter states={regions} stateId={stateId} countyId={countyId}
               onState={id => chooseScope(id)} onCounty={id => chooseScope(stateId, id)} />
@@ -632,7 +632,8 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
               <Button onClick={() => chooseScope(homeCounty.state_id, homeCounty.county_id)}>Go to my county</Button>}
           </div>
           {regionError && <p className="rs-error" role="alert">{regionError}</p>}
-          {route.page === 'posts' ? <LocalPosts states={regions} state={stateId} county={countyId} open={id => move('posts', id)} /> : <>
+          {route.page !== 'discover' ? <LocalPosts key={route.page} states={regions} state={stateId} county={countyId}
+            questions={route.page === 'help'} open={id => move(route.page, id)} /> : <>
             {spotlight && <Hero item={spotlight} member={member} open={() => move('discover', spotlight.id)} />}
             <div className="rs-section-title"><h2>Upcoming activities</h2><small>Sorted by start time</small></div>
             <Filter group="Category" choices={categories} value={category} onSelect={setCategory}
@@ -642,9 +643,9 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
               : !error && <p role="status">Loading activity…</p>}
           </>}
         </>}
-        {mode === 'browse' && route.page === 'posts' && route.id && <LocalPostDetail key={route.id}
-          id={route.id} replyTarget={route.reply} fromInbox={route.fromInbox}
-          back={() => move(route.fromInbox ? 'updates' : 'posts')} createActivity={post => startForm({ post })}
+        {mode === 'browse' && (route.page === 'posts' || route.page === 'help') && route.id && <LocalPostDetail key={route.id}
+          id={route.id} replyTarget={route.reply} fromInbox={route.fromInbox} help={route.page === 'help'}
+          back={question => move(route.fromInbox ? 'updates' : question ? 'help' : 'posts')} createActivity={post => startForm({ post })}
           viewActivity={id => move('discover', id)} />}
         {mode === 'browse' && route.page === 'guide' && <LocalGuide id={route.id} fromSaved={route.guideFromSaved}
           member={member} regions={regions} regionError={regionError}

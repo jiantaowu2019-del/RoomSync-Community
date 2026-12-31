@@ -7,8 +7,8 @@ import { Button, Heading, time } from './views'
 
 const unavailableText = (kind: 'Post' | 'Reply', withdrawn: boolean) => kind + (withdrawn ? ' withdrawn' : ' unavailable')
 
-export function LocalPosts({ states, state, county, open }: {
-  states: RegionState[]; state: string; county: string; open: (id: string) => void
+export function LocalPosts({ states, state, county, open, questions = false }: {
+  states: RegionState[]; state: string; county: string; open: (id: string) => void; questions?: boolean
 }) {
   const [list, setList] = useState<{ key: string; posts: LocalPost[] }>()
   const [error, setError] = useState('')
@@ -21,16 +21,19 @@ export function LocalPosts({ states, state, county, open }: {
   const pending = useRef(false)
   const scope = county ? 'county_id=' + encodeURIComponent(county) : state ? 'state_id=' + encodeURIComponent(state) : ''
   const posts = list?.key === scope ? list.posts : undefined
+  const heading = questions ? 'Neighborhood Help' : 'Local Posts'
+  const composeLabel = questions ? 'Ask a question' : 'New local post'
+  const feedLabel = questions ? 'questions' : 'local posts'
 
   useEffect(() => {
     if (!scope) return
     let current = true
     setError('')
-    request<LocalPost[]>('local-posts?' + scope).then(result => {
+    request<LocalPost[]>('local-posts?' + scope + (questions ? '&post_kind=question' : '')).then(result => {
       if (current) setList({ key: scope, posts: result })
     }, failure => { if (current) setError(message(failure)) })
     return () => { current = false }
-  }, [scope, retry])
+  }, [scope, retry, questions])
 
   function startPost() {
     setPostState(state)
@@ -42,14 +45,16 @@ export function LocalPosts({ states, state, county, open }: {
   async function submit(body: string) {
     if (pending.current) return false
     if (!postCounty) {
-      setComposeError('Choose a county for this post.')
+      setComposeError(questions ? 'Choose a county for this question.' : 'Choose a county for this post.')
       return false
     }
     pending.current = true
     setBusy(true)
     setComposeError('')
     try {
-      const post = await request<LocalThread>('local-posts', 'POST', { county_id: postCounty, body })
+      const post = await request<LocalThread>('local-posts', 'POST', {
+        county_id: postCounty, body, post_kind: questions ? 'question' : 'general',
+      })
       open(post.id)
       return true
     } catch (failure) {
@@ -63,38 +68,40 @@ export function LocalPosts({ states, state, county, open }: {
 
   return <section className="rs-local-feed" aria-labelledby="local-posts-heading">
     <div className="rs-section-title">
-      <h2 id="local-posts-heading">Local Posts</h2>
-      {!composing && <Button style="rs-primary" onClick={startPost}>New local post</Button>}
+      <h2 id="local-posts-heading">{heading}</h2>
+      {!composing && <Button style="rs-primary" onClick={startPost}>{composeLabel}</Button>}
     </div>
     {composing && <section className="rs-panel rs-local-composer" aria-labelledby="compose-post-heading">
-      <h2 id="compose-post-heading">New local post</h2>
+      <h2 id="compose-post-heading">{composeLabel}</h2>
       <div className="rs-region-filter">
         <RegionPicker states={states} stateId={postState} countyId={postCounty}
           onState={id => { setPostState(id); setPostCounty(''); setComposeError('') }}
           onCounty={id => { setPostCounty(id); setComposeError('') }} />
       </div>
       {composeError && <p className="rs-error" role="alert">{composeError}</p>}
-      <ContentEditor label="Post text" submitLabel="Publish post" busy={busy}
+      <ContentEditor label={questions ? 'Your question' : 'Post text'}
+        submitLabel={questions ? 'Publish question' : 'Publish post'} busy={busy}
         save={submit} close={() => setComposing(false)} />
     </section>}
-    {!scope ? <p className="rs-panel rs-empty">Choose a state or county to browse local posts.</p>
+    {!scope ? <p className="rs-panel rs-empty">Choose a state or county to browse {feedLabel}.</p>
       : error ? <div className="rs-panel rs-actions"><p className="rs-error" role="alert">{error}</p>
-        <Button onClick={() => setRetry(value => value + 1)}>Retry local posts</Button></div>
-      : !posts ? <p role="status">Loading local posts…</p>
+        <Button onClick={() => setRetry(value => value + 1)}>Retry {feedLabel}</Button></div>
+      : !posts ? <p role="status">Loading {feedLabel}…</p>
       : posts.length ? <div className="rs-local-posts">{posts.map(post => (
-        <a key={post.id} className="rs-panel rs-local-post" href={`#/posts/${post.id}`}>
+        <a key={post.id} className="rs-panel rs-local-post" href={`#/${questions ? 'help' : 'posts'}/${post.id}`}>
+          {questions && post.body !== null && <span className="rs-chip">{post.accepted_reply_id ? 'Solved' : 'Open'}</span>}
           <span className={post.body === null ? 'rs-muted' : 'rs-member-text'} dir="auto">{post.body ?? unavailableText('Post', post.withdrawn)}</span>
           <span className="rs-card-meta">{post.author} · {post.region_name} · {time(post.created_at)}</span>
           <span className="rs-card-meta">{post.reply_count} {post.reply_count === 1 ? 'reply' : 'replies'}
             {post.activity_id ? ' · Activity published' : ''}</span>
         </a>
-      ))}</div> : <p className="rs-panel rs-empty">{county ? 'No posts in this county yet.' : 'No posts in this state yet.'}</p>}
+      ))}</div> : <p className="rs-panel rs-empty">No {questions ? 'questions' : 'posts'} in this {county ? 'county' : 'state'} yet.</p>}
   </section>
 }
 
-export function LocalPostDetail({ id, back, createActivity, viewActivity, replyTarget, fromInbox }: {
-  id: string; back: () => void; createActivity: (post: LocalPost) => void; viewActivity: (id: string) => void
-  replyTarget?: string; fromInbox: boolean
+export function LocalPostDetail({ id, back, createActivity, viewActivity, replyTarget, fromInbox, help }: {
+  id: string; back: (question: boolean) => void; createActivity: (post: LocalPost) => void; viewActivity: (id: string) => void
+  replyTarget?: string; fromInbox: boolean; help: boolean
 }) {
   const endpoint = 'local-posts/' + id
   const [post, setPost] = useState<LocalThread>()
@@ -104,6 +111,7 @@ export function LocalPostDetail({ id, back, createActivity, viewActivity, replyT
   const [busy, setBusy] = useState(false)
   const pending = useRef(false)
   const pendingReply = useRef<{ body: string; key: string } | undefined>(undefined)
+  const isQuestion = post ? post.post_kind === 'question' : help
   useWithdrawalClock(post ? [post, ...post.replies] : [])
 
   useEffect(() => {
@@ -122,14 +130,15 @@ export function LocalPostDetail({ id, back, createActivity, viewActivity, replyT
     }
   }, [ready, replyTarget, hasReply])
 
-  async function write(suffix: string, method: 'POST' | 'PUT' | 'DELETE', success: string, body?: string, key?: string) {
+  async function write(suffix: string, method: 'POST' | 'PUT' | 'DELETE', success: string,
+    data?: { body: string } | { reply_id: number | null }, key?: string) {
     if (pending.current) return false
     pending.current = true
     setBusy(true)
     setError('')
     setNotice('')
     try {
-      setPost(await request<LocalThread>(endpoint + suffix, method, body === undefined ? undefined : { body },
+      setPost(await request<LocalThread>(endpoint + suffix, method, data,
         key ? { 'Idempotency-Key': key } : undefined))
       setNotice(success)
       return true
@@ -144,28 +153,33 @@ export function LocalPostDetail({ id, back, createActivity, viewActivity, replyT
 
   async function sendReply(body: string) {
     if (pendingReply.current?.body !== body) pendingReply.current = { body, key: crypto.randomUUID() }
-    const saved = await write('/replies', 'POST', 'Reply posted.', body, pendingReply.current.key)
+    const saved = await write('/replies', 'POST', 'Reply posted.', { body }, pendingReply.current.key)
     if (saved) pendingReply.current = undefined
     return saved
   }
 
   return <>
-    <Button style="rs-back" onClick={back}>{fromInbox ? '← Back to Inbox' : '← Back to Local Posts'}</Button>
+    <Button style="rs-back" onClick={() => back(isQuestion)}>
+      {fromInbox ? '← Back to Inbox' : isQuestion ? '← Back to Neighborhood Help' : '← Back to Local Posts'}
+    </Button>
     {notice && <p className="rs-notice" role="status">{notice}</p>}
     {error && <p className="rs-error" role="alert">{error}</p>}
     {!post ? (error ? <Button onClick={() => setRetry(value => value + 1)}>Retry post</Button>
       : <p role="status">Loading local post…</p>) : <>
-      <Heading title="Local post">{post.region_name}</Heading>
+      <Heading title={isQuestion ? 'Question' : 'Local post'}>{post.region_name}</Heading>
       <article className="rs-panel rs-local-post">
         <PostHeader post={post} />
+        {isQuestion && post.body !== null && <span className="rs-chip">{post.accepted_reply_id ? 'Solved' : 'Open'}</span>}
         <p className={post.body === null ? 'rs-muted' : 'rs-member-text'} dir="auto">{post.body ?? unavailableText('Post', post.withdrawn)}</p>
         <div className="rs-actions">
           {post.activity_id ? <Button style="rs-primary" onClick={() => viewActivity(post.activity_id!)}>View Activity</Button>
-            : post.is_author && post.body !== null && <Button style="rs-primary" disabled={busy}
+            : !isQuestion && post.is_author && post.body !== null && <Button style="rs-primary" disabled={busy}
               onClick={() => createActivity(post)}>Create Activity</Button>}
           {post.subscribed ? <Button disabled={busy} onClick={() => void write('/subscription', 'DELETE', 'Notifications turned off.')}>Stop notifications</Button>
-            : !post.is_author && !post.activity_id && post.body !== null &&
+            : !isQuestion && !post.is_author && !post.activity_id && post.body !== null &&
               <Button disabled={busy} onClick={() => void write('/subscription', 'PUT', 'You’ll get an Inbox update when an activity is published.')}>Notify me when an activity is published</Button>}
+          {post.is_author && post.accepted_reply_id !== null && <Button disabled={busy}
+            onClick={() => void write('/accepted-reply', 'PUT', 'Question reopened.', { reply_id: null })}>Reopen question</Button>}
           {canWithdraw(post) && <Button style="rs-danger" disabled={busy}
             onClick={() => void write('', 'DELETE', 'Post withdrawn.')}>Withdraw post</Button>}
         </div>
@@ -178,7 +192,11 @@ export function LocalPostDetail({ id, back, createActivity, viewActivity, replyT
           {post.replies.map(reply => <li key={reply.id} id={'reply-' + reply.id} tabIndex={-1}
             data-target={replyTarget === 'reply-' + reply.id || undefined}>
             <PostHeader post={reply} />
+            {post.accepted_reply_id === reply.id && <span className="rs-chip">Accepted answer</span>}
             <p className={reply.body === null ? 'rs-muted' : 'rs-member-text'} dir="auto">{reply.body ?? unavailableText('Reply', reply.withdrawn)}</p>
+            {isQuestion && post.is_author && post.body !== null && reply.body !== null && !post.accepted_reply_id &&
+              <Button style="rs-primary" disabled={busy}
+                onClick={() => void write('/accepted-reply', 'PUT', 'Answer accepted.', { reply_id: reply.id })}>Accept answer</Button>}
             {reply.body !== null && <ReportControl postId={id} replyId={reply.id} />}
             {canWithdraw(reply) && <Button style="rs-danger" disabled={busy}
               onClick={() => void write('/replies/' + reply.id, 'DELETE', 'Reply withdrawn.')}>Withdraw reply</Button>}

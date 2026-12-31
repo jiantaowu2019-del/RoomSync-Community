@@ -71,7 +71,7 @@ export type Post = DiscussionText & { id: number; organizer: boolean }
 export type LocalReply = DiscussionText & { id: number; hidden: boolean }
 export type LocalPost = DiscussionText & CountyPreference & {
   id: string; region_name: string; is_author: boolean; activity_id: string | null; reply_count: number; hidden: boolean
-  subscribed: boolean
+  subscribed: boolean; post_kind: 'general' | 'question'; accepted_reply_id: number | null
 }
 export type LocalThread = LocalPost & { replies: LocalReply[] }
 export type Question = Post & { replies: Post[] }

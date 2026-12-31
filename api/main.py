@@ -24,7 +24,7 @@ from .accounts import (AccountDraft, AccountInvitationDraft, InvitationLookup, L
 from .attendance import activity_calendar, configured_ledger_origin, https_map_url
 from .discussion import validate_content, withdraw_content
 from .friends import find_member, friend_requests, respond_to_friend_request, send_friend_request, validate_invitees
-from .local_posts import POSTS, lock_post, post_view
+from .local_posts import POSTS, clear_accepted_reply, lock_post, post_view
 from .meetup import MEETUP_TODAY, MeetupDraft, meetup_access, meetup_view, reset_arrivals
 from .moderation import DecisionDraft, ReportDraft, decide, file_report, is_reviewer, own_reports, queue, require_reviewer
 from .setup import DEFAULT_DSN
@@ -95,6 +95,12 @@ class SelectedCounty(BaseModel):
 
 class LocalPostDraft(SelectedCounty):
     body: str
+    post_kind: Literal["general", "question"] = "general"
+
+
+class AcceptedReply(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reply_id: int | None = Field(strict=True, ge=1, le=9223372036854775807)
 
 
 class LedgerReference(BaseModel):
@@ -345,15 +351,16 @@ def review_guide_submission(submission_id: str, body: guide_submissions.ReviewDr
 
 
 @app.get("/api/local-posts")
-def list_local_posts(db: Database, member: Member, state_id: str | None = None, county_id: str | None = None):
+def list_local_posts(db: Database, member: Member, state_id: str | None = None, county_id: str | None = None,
+                     post_kind: Literal["general", "question"] = "general"):
     if state_id is None and county_id is None:
         preferred = preferred_county(db, member)
         if preferred is None:
             return []
         county_id = preferred["county_id"]
     where, args = region_filter(db, state_id, county_id)
-    return db.execute(POSTS + " WHERE TRUE" + where + " ORDER BY p.created_at DESC, p.id",
-                      [member["id"], *args]).fetchall()
+    return db.execute(POSTS + " WHERE p.post_kind = %s" + where + " ORDER BY p.created_at DESC, p.id",
+                      [member["id"], post_kind, *args]).fetchall()
 
 
 @app.post("/api/local-posts", status_code=201)
@@ -361,8 +368,8 @@ def create_local_post(body: LocalPostDraft, db: Database, member: Member):
     validate_content(body.body, 1200)
     county_region(db, body.county_id)
     post_id = uuid4().hex
-    db.execute("INSERT INTO local_posts (id, author_id, county_id, body) VALUES (%s, %s, %s, %s)",
-               (post_id, member["id"], body.county_id, body.body))
+    db.execute("INSERT INTO local_posts (id, author_id, county_id, body, post_kind) VALUES (%s, %s, %s, %s, %s)",
+               (post_id, member["id"], body.county_id, body.body, body.post_kind))
     return post_view(db, member["id"], post_id)
 
 
@@ -372,10 +379,26 @@ def get_local_post(post_id: str, db: Database, member: Member):
     return post_view(db, member["id"], post_id)
 
 
+@app.put("/api/local-posts/{post_id}/accepted-reply")
+def accept_local_reply(post_id: str, body: AcceptedReply, db: Database, member: Member):
+    post = lock_post(db, post_id)
+    if post["post_kind"] != "question" or post["withdrawn_at"] or post["moderation_hidden"]:
+        fail(404, "Question not found.")
+    if post["author_id"] != member["id"]:
+        fail(403, "Only the question author can select an answer or reopen the question.")
+    if body.reply_id is not None and not db.execute("""
+        SELECT 1 FROM local_post_replies
+        WHERE post_id = %s AND id = %s AND withdrawn_at IS NULL AND NOT moderation_hidden
+    """, (post_id, body.reply_id)).fetchone():
+        fail(404, "Answer not found on this question.")
+    db.execute("UPDATE local_posts SET accepted_reply_id = %s WHERE id = %s", (body.reply_id, post_id))
+    return post_view(db, member["id"], post_id)
+
+
 @app.put("/api/local-posts/{post_id}/subscription")
 def subscribe_to_post(post_id: str, db: Database, member: Member):
     post = lock_post(db, post_id)
-    if post["withdrawn_at"] or post["moderation_hidden"]:
+    if post["post_kind"] != "general" or post["withdrawn_at"] or post["moderation_hidden"]:
         fail(404, "Local post not found.")
     if post["activity_id"]:
         fail(409, "This post already has a published activity. Refresh the post to open it.")
@@ -421,6 +444,7 @@ def reply_to_local_post(post_id: str, body: Content, db: Database, member: Membe
 def withdraw_local_post(post_id: str, db: Database, member: Member):
     lock_post(db, post_id)
     withdraw_content(db, member["id"], "local_posts", post_id)
+    clear_accepted_reply(db, post_id)
     return post_view(db, member["id"], post_id)
 
 
@@ -431,6 +455,7 @@ def withdraw_local_reply(post_id: str, reply_id: int, db: Database, member: Memb
                       (post_id, reply_id)).fetchone():
         fail(404, "Reply not found on this local post.")
     withdraw_content(db, member["id"], "local_post_replies", reply_id)
+    clear_accepted_reply(db, post_id, reply_id)
     return post_view(db, member["id"], post_id)
 
 
@@ -577,6 +602,8 @@ def publish(body: Publication, db: Database, member: Member):
     source = lock_post(db, body.source_post_id) if body.source_post_id else None
     if source and source["author_id"] != member["id"]:
         fail(403, "Only the post author can create its activity.")
+    if source and source["post_kind"] != "general":
+        fail(409, "Only a general local post can be linked to an activity.")
     existing = publication_for_key(db, body.key)
     if existing is None:
         if source:

@@ -2,7 +2,7 @@ from fastapi import HTTPException
 
 
 POSTS = """
-    SELECT p.id, CASE WHEN NOT p.moderation_hidden THEN p.body END AS body,
+    SELECT p.id, p.post_kind, p.accepted_reply_id, CASE WHEN NOT p.moderation_hidden THEN p.body END AS body,
            p.created_at, p.withdrawn_at IS NOT NULL AS withdrawn, p.moderation_hidden AS hidden,
            p.author_id = v.id AS is_author, ssub.member_id IS NOT NULL AS subscribed,
            m.name AS author, p.county_id, c.state_id,
@@ -27,6 +27,13 @@ def lock_post(db, post_id, *, read=False):
     if post is None:
         raise HTTPException(404, "Local post not found.")
     return post
+
+
+def clear_accepted_reply(db, post_id, reply_id=None):
+    db.execute("""
+        UPDATE local_posts SET accepted_reply_id = NULL
+        WHERE id = %s AND accepted_reply_id IS NOT NULL AND (%s::bigint IS NULL OR accepted_reply_id = %s)
+    """, (post_id, reply_id, reply_id))
 
 
 def post_view(db, member_id, post_id):

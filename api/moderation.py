@@ -4,7 +4,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .discussion import validate_content
-from .local_posts import lock_post
+from .local_posts import clear_accepted_reply, lock_post
 
 
 class Target(BaseModel):
@@ -180,4 +180,6 @@ def decide(db, member_id, body):
             db.execute("UPDATE local_posts SET moderation_hidden = %s WHERE id = %s", (hidden, body.post_id))
         else:
             db.execute("UPDATE local_post_replies SET moderation_hidden = %s WHERE id = %s", (hidden, body.reply_id))
+        if hidden and body.post_id is not None:
+            clear_accepted_reply(db, body.post_id, body.reply_id)
     return record
