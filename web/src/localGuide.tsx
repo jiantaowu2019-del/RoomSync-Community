@@ -19,7 +19,7 @@ type Venue = {
   address: string | null
 }
 type Note = { id: number; author: string; visit_date: string; topic: keyof typeof topics; body: string }
-type VenueDetail = Venue & { notes: Note[]; map_url: string | null; public_source_url: string | null }
+export type VenueDetail = Venue & { notes: Note[]; map_url: string | null; public_source_url: string | null }
 type GuideData = Venue[] | VenueDetail
 type List = 'browse' | 'saved'
 type Filters = { county: string; sport: 'all' | Sport; setting: string; search: string }
@@ -37,9 +37,10 @@ function SaveButton({ venue, busy, change }: { venue: Venue; busy: boolean; chan
     aria-label={'Save ' + venue.name} onClick={change}>{venue.saved ? 'Saved · Remove' : 'Save place'}</button>
 }
 
-export function LocalGuide({ id, fromSaved, member, regions, regionError, open }: {
+export function LocalGuide({ id, fromSaved, member, regions, regionError, open, planActivity }: {
   id: string; fromSaved: boolean; member: Member; regions: RegionState[]; regionError: string
   open: (id: string, fromSaved?: boolean) => void
+  planActivity: (venue: VenueDetail) => void
 }) {
   const list: List = id === 'saved' || fromSaved ? 'saved' : 'browse'
   const submissionView = isGuideSubmissionView(id)
@@ -119,6 +120,7 @@ export function LocalGuide({ id, fromSaved, member, regions, regionError, open }
     {saveError?.path === path && <p className="rs-error" role="alert">{saveError.text}</p>}
     {!data && !failed && <p role="status">Loading {detail ? 'venue' : 'places'}…</p>}
     {detail && data && !Array.isArray(data) && <GuideDetail key={id} venue={data} member={member}
+      planActivity={() => planActivity(data)}
       saving={!!saving} toggleSave={() => void toggleSave(data)} onPost={note => addNote(data.id, note)} />}
     {!detail && list === 'browse' && <>
       <section className="rs-guide-hero rs-panel">
@@ -183,8 +185,9 @@ export function LocalGuide({ id, fromSaved, member, regions, regionError, open }
   </div>
 }
 
-function GuideDetail({ venue, member, saving, toggleSave, onPost }: {
+function GuideDetail({ venue, member, saving, toggleSave, onPost, planActivity }: {
   venue: VenueDetail; member: Member; saving: boolean; toggleSave: () => void; onPost: (note: Note) => void
+  planActivity: () => void
 }) {
   const [compose, setCompose] = useState(false)
   const [sending, setSending] = useState(false)
@@ -243,6 +246,7 @@ function GuideDetail({ venue, member, saving, toggleSave, onPost }: {
         <SaveButton venue={venue} busy={saving} change={toggleSave} />
       </div>
       <div className="rs-guide-detail-actions">
+        <Button style="rs-primary" onClick={planActivity}>Plan an activity here</Button>
         {venue.address && <div className="rs-actions"><VenueMap name={venue.name} address={venue.address} mapUrl={venue.map_url} />
           <LocationLinks destination={venue.address} mapUrl={null} /></div>}
         {venue.public_source_url && <a className="rs-button" href={venue.public_source_url}

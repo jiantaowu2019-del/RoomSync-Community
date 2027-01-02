@@ -72,6 +72,7 @@ export function PrivateLedger({ activityId }: { activityId: string }) {
     void change(id)
   }
 
+  if (state && !state.configured && !state.link) return null
   return <section className="rs-panel rs-description rs-private-ledger" aria-labelledby="private-ledger-title">
     <h2 id="private-ledger-title">Private Ledger link</h2>
     {error && <p className="rs-error" role="alert">{error}</p>}

@@ -5,6 +5,7 @@ from pathlib import Path
 
 import psycopg
 
+from . import activity_billing
 from .accounts import password_hash
 
 DEFAULT_DSN = "postgresql://roomsync@127.0.0.1:55436/roomsync_community"
@@ -62,6 +63,7 @@ def initialize(db, fixtures=False):
                      "activity_follow_through.sql", "meetup.sql", "waitlist.sql", "local_guide.sql", "guide_review.sql",
                      "guide_pilot_source.sql", "neighborhood_help.sql", "skill_exchange.sql"):
         db.execute(Path(__file__).with_name(filename).read_text(encoding="utf-8"))
+    activity_billing.initialize(db)
     if first_account_setup:
         # These existing identities could sign in before credentials moved into PostgreSQL.
         existing_demos = db.execute("SELECT id FROM members WHERE id = ANY(%s)", (list(DEMO_PASSWORDS),))

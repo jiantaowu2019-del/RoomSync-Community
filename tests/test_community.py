@@ -32,6 +32,7 @@ def isolated_database(monkeypatch):
         try:
             yield dsn
         finally:
+            control.execute(sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(schema + "_ledger")))
             control.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
 
 

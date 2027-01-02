@@ -18,7 +18,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 
-from . import guide_submissions, local_guide, skill_exchange
+from . import activity_billing, guide_submissions, local_guide, skill_exchange
 from .accounts import (AccountDraft, AccountInvitationDraft, InvitationLookup, Login, create_account,
                        digest, find_invitation, issue_invitation, verify_password)
 from .attendance import activity_calendar, configured_ledger_origin, https_map_url
@@ -1049,6 +1049,42 @@ def get_venue_photo(activity_id: str, version: UUID, db: Database, member: Membe
         "X-Content-Type-Options": "nosniff",
         "Cross-Origin-Resource-Policy": "same-origin",
     })
+
+
+@app.get("/api/activities/{activity_id}/billing")
+def get_activity_billing(activity_id: str, db: Database, member: Member):
+    activity = lock_activity(db, activity_id, member["id"], read=True)
+    return activity_billing.read(db, activity, member)
+
+
+@app.post("/api/activities/{activity_id}/billing", status_code=201)
+def create_activity_billing(activity_id: str, db: Database, member: Member):
+    activity = lock_activity(db, activity_id, member["id"], organizer=True)
+    return activity_billing.create(db, activity, member)
+
+
+@app.put("/api/activities/{activity_id}/billing/invitation")
+def invite_activity_billing(activity_id: str, body: activity_billing.Invitation, db: Database, member: Member):
+    activity = lock_activity(db, activity_id, member["id"], organizer=True)
+    return activity_billing.invite(db, activity, member, body.member_id)
+
+
+@app.post("/api/activities/{activity_id}/billing/accept")
+def accept_activity_billing(activity_id: str, db: Database, member: Member):
+    lock_activity(db, activity_id, member["id"], read=True)
+    return activity_billing.accept(db, activity_id, member["id"])
+
+
+@app.post("/api/activities/{activity_id}/billing/expenses", status_code=201)
+def create_activity_expense(activity_id: str, body: activity_billing.ExpenseDraft, db: Database, member: Member):
+    lock_activity(db, activity_id, member["id"], read=True)
+    return activity_billing.create_expense(db, activity_id, member["id"], body)
+
+
+@app.get("/api/activities/{activity_id}/billing/expenses/{expense_id}")
+def get_activity_expense(activity_id: str, expense_id: int, db: Database, member: Member):
+    lock_activity(db, activity_id, member["id"], read=True)
+    return activity_billing.expense(db, activity_id, member["id"], expense_id)
 
 
 def ledger_reference(db, activity_id, origin):

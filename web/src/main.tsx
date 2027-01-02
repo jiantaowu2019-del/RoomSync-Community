@@ -7,11 +7,12 @@ import { ApiError, kindLabels, kinds, message, request, type Activity, type Draf
 import { InboxView, inboxKey } from './inbox'
 import { CoordinationPanels } from './coordination'
 import { PrivateLedger, ShareActivity } from './attendance'
+import { ActivityBilling } from './activityBilling'
 import { RegionPicker, regionName } from './regions'
 import { AudiencePicker, FriendsPage } from './friends'
 import { LocalPostDetail, LocalPosts } from './localPosts'
 import { ExchangeDetail, MyExchanges, SkillListings, SkillListingView } from './skillExchange'
-import { LocalGuide } from './localGuide'
+import { LocalGuide, type VenueDetail } from './localGuide'
 import { VenueSubmissionQueue } from './guideSubmissions'
 import { MyReports, ReviewQueue } from './reports'
 import { OutcomePanel } from './outcome'
@@ -274,14 +275,21 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
     })
   }
 
-  function startForm({ edit = null, post, duplicate }: { edit?: Activity | null; post?: LocalPost; duplicate?: Activity } = {}) {
+  function startForm({ edit = null, post, duplicate, venue }: {
+    edit?: Activity | null; post?: LocalPost; duplicate?: Activity; venue?: VenueDetail
+  } = {}) {
     const target = edit ?? duplicate
     setEditTarget(edit)
     setSourcePost(post)
     setDuplicateSource(duplicate)
     setForm(target ? { title: target.title, kind: target.kind, starts: edit ? toLocalInput(edit.starts) : '',
       place: target.place, map_url: target.map_url, county_id: target.county_id,
-      capacity: String(target.capacity), note: target.note } : { ...blankDraft, county_id: post?.county_id ?? null })
+      capacity: String(target.capacity), note: target.note } : {
+      ...blankDraft,
+      county_id: venue?.county_id ?? post?.county_id ?? null,
+      place: (venue?.address && venue.address.length <= 100 ? venue.address : venue?.name.slice(0, 100)) ?? '',
+      map_url: venue?.map_url ?? null,
+    })
     setKey(crypto.randomUUID())
     setVisibility(duplicate ? null : 'public')
     setInvitees([])
@@ -632,6 +640,7 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
             {active.roster?.length ? <ul className="rs-members">{active.roster.map((row, index) =>
               <li key={index}>{row.name}</li>)}</ul> : <p>No one has registered yet.</p>}
           </section>}
+          <ActivityBilling key={`billing-${active.id}`} activityId={active.id} />
           {host && <PrivateLedger key={`ledger-${active.id}`} activityId={active.id} />}
         </>}
         {mode === 'browse' && !route.id && discoverSection && <>
@@ -676,6 +685,7 @@ function Community({ member, onLogout }: { member: Member; onLogout: () => void 
           : <MyExchanges />)}
         {mode === 'browse' && route.page === 'guide' && <LocalGuide id={route.id} fromSaved={route.guideFromSaved}
           member={member} regions={regions} regionError={regionError}
+          planActivity={venue => startForm({ venue })}
           open={(id, guideFromSaved) => move('guide', id, undefined, tab, { guideFromSaved })} />}
         {mode === 'browse' && !route.id && route.page === 'mine' && <>
           <Heading title="My Activities" />
